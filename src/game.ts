@@ -83,7 +83,7 @@ export class Game {
     this.world = new World(canvas, save.settings.quality);
     this.ui = new UI({
       planet: (id) => { this.world.map.show(id); this.audio.ambience(LOOKS[id === 'vitrine' ? 'gallery' : 'lowtide'].tone, id === 'undertow'); },
-      golferView: (id) => this.world.map.showGolfer(id),
+      golferView: (id, x) => this.world.map.showGolfer(id, x),
       home: () => this.world.map.show('title'),
       start: (c, g) => void this.start(c, g),
       club: (s) => this.stepClub(s), type: (id) => this.setType(id),
@@ -115,9 +115,19 @@ export class Game {
 
   // Input
 
+  private planetAt(canvas: HTMLCanvasElement, e: PointerEvent) {
+    const r = canvas.getBoundingClientRect();
+    return this.world.map.pick(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  }
+
   private bindInput(canvas: HTMLCanvasElement) {
     canvas.addEventListener('pointerdown', (e) => {
       this.audio.unlock();
+      if (this.ui.choosingPlanet && e.button === 0) {
+        const id = this.planetAt(canvas, e);
+        if (id) this.ui.pickPlanet(id);
+        return;
+      }
       if (this.paused) return;
       canvas.setPointerCapture(e.pointerId);
       if (e.button === 2 && this.state === 'swing') { this.backOff(); return; }
@@ -132,6 +142,12 @@ export class Game {
       }
     });
     canvas.addEventListener('pointermove', (e) => {
+      if (this.ui.choosingPlanet) {
+        const id = this.planetAt(canvas, e);
+        canvas.style.cursor = id && id !== this.ui.choosingPlanet ? 'pointer' : '';
+        return;
+      }
+      if (canvas.style.cursor) canvas.style.cursor = '';
       if (this.paused) return;
       if (this.state === 'swing') { this.swing.move(e.clientX, e.clientY, e.timeStamp); return; }
       if (!this.drag) return;

@@ -5,11 +5,12 @@ import type { Round } from '../sim/round';
 import { toPar } from '../sim/round';
 import type { ShotTypeId } from '../sim/shots';
 import { shotType } from '../sim/shots';
+import { scorecard } from './scorecard';
 import type { CourseDef } from '../sim/types';
 import { dist, persist, save, type Settings } from '../store';
 
 /** Shown on the title screen, so it is easy to tell which build is live. Keep in step with package.json. */
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const $ = <T extends HTMLElement>(s: string) => document.querySelector(s) as T;
 const total = (a: number[]) => a.reduce((x, y) => x + y, 0);
 const coursePar = (c: CourseDef) => total(c.holes.map((h) => h.par));
@@ -26,7 +27,7 @@ export interface HudState {
 }
 
 export interface Actions {
-  planet(id: string): void; golferView(id: string): void; home(): void;
+  planet(id: string): void; golferView(id: string, x: number): void; home(): void;
   start(course: string, golfer: string): void;
   club(step: number): void; type(id: ShotTypeId): void; strike(spin: number, shape: number): void; address(): void; survey(): void; board(): void; glimpse(): void; mulligan(): void;
   resume(): void; quit(): void; next(): void; settings(): void; sound(): void;
@@ -86,6 +87,7 @@ export class UI {
     pad.addEventListener('pointermove', (e) => { if (this.padDrag) set(e); });
     pad.addEventListener('pointerup', () => { this.padDrag = false; });
     pad.addEventListener('dblclick', () => this.act.strike(0, 0));
+    addEventListener('resize', () => { if (this.screen === 'golfer-screen') this.frameGolfer(); });
   }
 
   private handle(what: string, v: string) {
@@ -127,6 +129,9 @@ export class UI {
     s.querySelector<HTMLElement>('.main')?.focus({ preventScroll: true });
   }
   get open() { return this.screen !== ''; }
+  get choosingPlanet() { return this.screen === 'planet-screen' ? this.pick.planet : null; }
+  /** A planet clicked in the 3D view. */
+  pickPlanet(id: string) { if (id !== this.pick.planet) { this.act.sound(); this.planets(id); } }
   clear() { this.show('', ''); }
 
   title() {
@@ -173,7 +178,6 @@ export class UI {
 
   golfers() {
     const g = GOLFERS.find((q) => q.id === this.pick.golfer) ?? GOLFERS[0], c = COURSES.find((q) => q.id === this.pick.course)!;
-    this.act.golferView(g.id);
     const bar = (n: string, v: number) => `<div class="stat"><dt>${n}</dt><dd aria-label="${v} of 10"><i style="width:${v * 10}%"></i></dd></div>`;
     this.show(`
       <div class="side">
@@ -185,7 +189,18 @@ export class UI {
         <dl class="stats">${bar('Power', g.stats.power)}${bar('Control', g.stats.control)}${bar('Spin', g.stats.spin)}${bar('Touch', g.stats.touch)}</dl>
         <p class="trait"><strong>${g.trait}</strong> ${g.traitDetail}</p>
         <button class="main go" data-do="launch">Fly to ${c.name}</button>
+        ${scorecard(c)}
       </div>`, 'golfer-screen');
+    this.frameGolfer();
+  }
+
+  /** Stands the golfer in the space left between the panel and the scorecard. */
+  private frameGolfer() {
+    const side = $('.side')?.getBoundingClientRect(), card = $('.scorecard');
+    if (!side) return;
+    const right = card && getComputedStyle(card).position === 'fixed' ? card.getBoundingClientRect().left : innerWidth;
+    const x = ((side.right + right) / 2 / innerWidth) * 2 - 1;
+    this.act.golferView(this.pick.golfer, Math.max(-0.3, Math.min(0.6, x)));
   }
 
   // Modals sit above whatever is showing.

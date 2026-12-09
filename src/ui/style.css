@@ -65,6 +65,75 @@ dd { margin: 0; }
 .trait strong { color: var(--ink); display: block; }
 .golfer-screen .go { margin: 24px 0 auto; padding: 14px 20px; font-size: 17px; }
 
+/* Scorecard on the golfer screen. Each course sets its own paper, ink and map colours. */
+.scorecard { position: fixed; right: clamp(20px, 3vw, 48px); top: 50%; transform: translateY(-50%); width: clamp(380px, 29vw, 470px); max-height: calc(100% - 40px); overflow-y: auto; pointer-events: auto;
+  background: var(--paper); color: var(--ink); border-radius: 4px; padding: 18px 20px 16px; font-size: 13px; line-height: 1.35; box-shadow: 0 24px 70px rgba(0, 0, 0, .55); }
+.scorecard header { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; padding-bottom: 10px; border-bottom: 2px solid var(--ink); }
+.scorecard .kicker { display: block; font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); font-weight: 600; }
+.scorecard h3 { font-size: 27px; line-height: 1.05; font-weight: 500; letter-spacing: -.02em; margin-top: 4px; }
+.scorecard .crest { width: 40px; height: 40px; flex: none; color: var(--accent); }
+.scorecard .crest svg { width: 100%; height: 100%; }
+.scorecard .maps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+.scorecard figure { position: relative; border: 1px solid var(--rule); background: var(--rough); display: flex; flex-direction: column; }
+.scorecard figure > svg { display: block; width: 100%; height: clamp(130px, 19vh, 190px); }
+.scorecard figcaption { display: grid; padding: 5px 7px 6px; border-top: 1px solid var(--rule); background: var(--paper); font-size: 11.5px; }
+.scorecard figcaption strong { font-size: 12px; line-height: 1.2; }
+.scorecard figcaption span { color: var(--dim2); }
+.scorecard .no { position: absolute; left: 6px; top: 6px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: var(--paper); font-size: 11px; font-weight: 600; }
+.scorecard svg .r { fill: var(--rough); } .scorecard svg .w { fill: var(--water); } .scorecard svg .f { fill: var(--fair); }
+.scorecard svg .s { fill: var(--sand); } .scorecard svg .g { fill: var(--green); }
+.scorecard svg .m { fill: var(--mirror); stroke: var(--ink); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.scorecard svg .t { fill: var(--ink); } .scorecard svg .k { fill: var(--ink); opacity: .45; }
+.scorecard svg .pin { stroke: var(--ink); stroke-width: 1.2; vector-effect: non-scaling-stroke; } .scorecard svg .flag { fill: var(--accent); }
+.scorecard svg .pull { fill: var(--ink); } .scorecard svg .push { fill: var(--paper); stroke: var(--ink); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
+.scorecard svg .reach { fill: none; stroke: var(--ink); stroke-width: 1; stroke-dasharray: 3 3; opacity: .5; vector-effect: non-scaling-stroke; }
+.scorecard svg .vent { fill: none; stroke: var(--accent); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
+.scorecard svg .pf { stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; } .scorecard svg .ph { fill: var(--ink); opacity: .55; }
+.scorecard svg .pl { fill: var(--accent); } .scorecard svg .pt, .scorecard svg .pm { fill: var(--ink); opacity: .7; }
+.sc-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.sc-table th, .sc-table td { border: 1px solid var(--rule); padding: 4px 4px; text-align: center; font-weight: 400; height: 25px; }
+.sc-table th[scope=row] { text-align: left; padding-left: 7px; width: 34%; color: var(--dim2); font-size: 12px; white-space: nowrap; }
+.sc-table thead th { background: var(--ink); color: var(--paper); font-weight: 600; border-color: var(--ink); }
+.sc-table thead th:first-child { text-align: left; padding-left: 7px; }
+.sc-table .tot { font-weight: 600; background: var(--tint); }
+.sc-table .par td, .sc-table .par th { font-weight: 600; color: var(--ink); }
+.sc-table .host th { color: var(--ink); }
+.sc-table .blank td, .sc-table .blank th { height: 30px; }
+.sc-table .wind { display: inline-flex; align-items: center; gap: 3px; }
+.sc-table .wind svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
+.scorecard footer { margin-top: 10px; display: grid; gap: 7px; }
+.scorecard footer p { margin: 0; max-width: none; color: var(--dim2); font-size: 12px; }
+.scorecard footer strong { color: var(--ink); }
+.scorecard .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.scorecard .legend span { display: inline-flex; align-items: center; gap: 5px; }
+.scorecard .legend svg { width: 11px; height: 11px; overflow: visible; }
+.scorecard .sign { display: flex; justify-content: space-between; gap: 12px; border-top: 1px solid var(--rule); padding-top: 7px; }
+.scorecard .sign em { font-family: 'Brush Script MT', 'Segoe Script', cursive; font-size: 16px; color: var(--ink); margin-left: 4px; }
+
+.sc-gallery { --paper: #f3ede1; --ink: #1d1c20; --dim2: #6b6457; --rule: rgba(29, 28, 32, .22); --accent: #9a7836; --tint: rgba(154, 120, 54, .12);
+  --rough: #e6dece; --fair: #d3c9b1; --green: #a3b48c; --sand: #ead49d; --water: #4a4552; --mirror: #d6e2ea;
+  box-shadow: inset 0 0 0 6px var(--paper), inset 0 0 0 7px var(--ink), 0 24px 70px rgba(0, 0, 0, .55); padding: 22px 24px 18px; }
+.sc-gallery h3 { font-family: Georgia, 'Times New Roman', serif; font-weight: 400; font-style: italic; }
+.sc-plumbline { --paper: #efe5cf; --ink: #382d20; --dim2: #6f604b; --rule: rgba(56, 45, 32, .25); --accent: #cf6527; --tint: rgba(207, 101, 39, .12);
+  --rough: #e6d8b8; --fair: #d6c493; --green: #a7b679; --sand: #f2d68c; --water: #5a4d3f; --mirror: #ddd;
+  background-image: linear-gradient(rgba(207, 101, 39, .1) 1px, transparent 1px), linear-gradient(90deg, rgba(207, 101, 39, .1) 1px, transparent 1px); background-size: 12px 12px; }
+.sc-plumbline h3, .sc-plumbline .sc-table td { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; }
+.sc-plumbline h3 { font-size: 24px; letter-spacing: -.01em; text-transform: uppercase; }
+.sc-plumbline figure > svg { background-image: linear-gradient(rgba(56, 45, 32, .08) 1px, transparent 1px), linear-gradient(90deg, rgba(56, 45, 32, .08) 1px, transparent 1px); background-size: 10px 10px; }
+.sc-lowtide { --paper: #14212b; --ink: #ece2cc; --dim2: #9fa7a3; --rule: rgba(236, 226, 204, .2); --accent: #ffb35c; --tint: rgba(255, 179, 92, .12);
+  --rough: #1a2a33; --fair: #34544c; --green: #62977a; --sand: #b9a27b; --water: #22617b; --mirror: #ccc;
+  border-top: 4px solid var(--accent); }
+.sc-lowtide h3 { letter-spacing: .02em; font-stretch: 85%; }
+.sc-breathing { --paper: #1e1931; --ink: #ece7f8; --dim2: #a7a1bd; --rule: rgba(236, 231, 248, .18); --accent: #6fe3d2; --tint: rgba(111, 227, 210, .12);
+  --rough: #27213f; --fair: #3c3d60; --green: #4e8f86; --sand: #a8987b; --water: #141127; --mirror: #ccc;
+  background-image: repeating-linear-gradient(transparent 0 7px, rgba(111, 227, 210, .07) 7px 8px); background-size: 100% 40px; background-repeat: no-repeat; background-position: 0 14px; }
+.sc-breathing h3 { font-weight: 400; font-stretch: 75%; font-size: 30px; }
+
+@media (max-width: 1180px) {
+  .scorecard { position: static; transform: none; width: 100%; max-height: none; overflow: visible; margin-top: 24px; }
+  .golfer-screen .go { margin-bottom: 0; }
+}
+
 .pause-screen { pointer-events: auto; background: rgba(5, 7, 10, .66); display: grid; place-items: center; }
 .center h2 { font-size: 56px; letter-spacing: -.03em; font-weight: 500; font-stretch: 80%; margin-bottom: 20px; }
 

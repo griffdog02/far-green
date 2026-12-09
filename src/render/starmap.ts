@@ -89,18 +89,47 @@ export class StarMap {
   }
 
   show(view: string) { this.view = view; }
-  showGolfer(id: string) { this.view = 'golfer'; this.figures.forEach((f, k) => { f.root.visible = k === id; }); }
+  private ray = new THREE.Raycaster();
+  /** The planet under a point in normalised device coordinates, if any. Rings are left out so the far planet can be picked through them. */
+  pick(x: number, y: number): string | null {
+    this.ray.setFromCamera(new THREE.Vector2(x, y), this.camera);
+    const hit = this.ray.intersectObjects(Object.values(this.planets), false)[0];
+    return hit ? Object.keys(this.planets).find((id) => this.planets[id] === hit.object) ?? null : null;
+  }
+
+  private frameCam = new THREE.PerspectiveCamera();
+  /**
+   * Hangs the chosen planet low on the right, clear of the side panel, with the other
+   * planet up in the distance beyond it so it can be clicked.
+   */
+  private framePlanet(id: string, orbit: number) {
+    const p = this.planets[id].position, r = this.planets[id].scale.x;
+    const other = Object.values(this.planets).find((q) => q !== this.planets[id])!.position;
+    const out = p.clone().sub(other).setY(0).normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.3 + Math.sin(orbit) * 0.015);
+    this.pos.copy(p).addScaledVector(out, r * 4.5);
+    this.pos.y += r * 2.8;
+    const c = this.frameCam, tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    c.position.copy(this.pos);
+    c.lookAt(p);
+    c.rotateY(Math.atan(0.42 * tan * this.camera.aspect));
+    c.rotateX(Math.atan(0.4 * tan));
+    this.aim.copy(this.pos).add(c.getWorldDirection(new THREE.Vector3()).multiplyScalar(this.pos.distanceTo(p)));
+  }
+  private golferX = 0.35;
+  /** x is where the figure should stand across the screen, in normalised device coordinates. */
+  showGolfer(id: string, x: number) { this.view = 'golfer'; this.golferX = x; this.figures.forEach((f, k) => { f.root.visible = k === id; }); }
 
   update(dt: number, time: number) {
     for (const p of Object.values(this.planets)) p.rotation.y += dt * 0.012;
     const orbit = time * 0.05;
     if (this.view === 'golfer') {
-      this.pos.set(120 + 3.9, 1.25, 120 + 1.4); this.aim.set(120, 0.98, 120 + 0.95);
+      this.pos.set(120 + 3.9, 1.25, 120 + 1.4);
+      const c = this.frameCam;
+      c.position.copy(this.pos); c.lookAt(120, 0.98, 120);
+      c.rotateY(Math.atan(this.golferX * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * this.camera.aspect));
+      this.aim.copy(this.pos).add(c.getWorldDirection(new THREE.Vector3()).multiplyScalar(4));
       for (const f of this.figures.values()) if (f.root.visible) { f.root.rotation.y = -0.25 + Math.sin(time * 0.3) * 0.35; f.idle(time); }
-    } else if (this.view === 'title') { this.pos.set(Math.sin(orbit) * 4 - 2, 1.5, 34); this.aim.set(3, 0, 0); } else {
-      const p = this.planets[this.view].position, r = this.planets[this.view].scale.x;
-      this.pos.set(p.x - r * 0.4 + Math.sin(orbit) * 1.5, p.y + r * 0.25, p.z + r * 3.5); this.aim.set(p.x - r * 0.95, p.y, p.z);
-    }
+    } else if (this.view === 'title') { this.pos.set(Math.sin(orbit) * 4 - 2, 1.5, 34); this.aim.set(3, 0, 0); } else this.framePlanet(this.view, orbit);
     const jump = this.camera.position.distanceTo(this.pos) > 80;
     const k = jump ? 1 : 1 - Math.exp(-dt * 1.9);
     this.camera.position.lerp(this.pos, k);
@@ -109,9 +138,13 @@ export class StarMap {
     // The ship keeps station ahead of the camera.
     const s = this.ship;
     s.thrust = 0.5;
-    const anchor = new THREE.Vector3(this.view === 'title' ? 2.1 : 1.6, -1.35 + Math.sin(time * 0.6) * 0.06, -9).applyMatrix4(this.camera.matrixWorld);
+    // On a planet screen it holds in the open sky above the panel's edge, clear of both planets.
+    const bob = Math.sin(time * 0.6) * 0.06;
+    const anchor = (this.view === 'title' ? new THREE.Vector3(2.1, -1.35 + bob, -9) : new THREE.Vector3(1.2, 2.6 + bob, -17)).applyMatrix4(this.camera.matrixWorld);
     s.root.position.lerp(anchor, jump ? 1 : 1 - Math.exp(-dt * 3));
-    s.yaw = 0.62 + Math.sin(time * 0.25) * 0.05;
+    // On planet screens the heading follows the camera, so the ship shows the same profile at either planet.
+    const f = this.camera.getWorldDirection(new THREE.Vector3());
+    s.yaw = (this.view === 'title' ? 0.62 : Math.atan2(-f.x, -f.z) - 0.68) + Math.sin(time * 0.25) * 0.05;
     s.update(dt, time);
     s.root.rotation.z = 0.12;
     s.root.visible = this.view !== 'golfer';

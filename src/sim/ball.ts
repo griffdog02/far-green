@@ -23,8 +23,8 @@ export interface Launch {
   side: number;
 }
 
-export type HitKind = 'bounce' | 'prop' | 'well' | 'skip' | 'splash' | 'holed' | 'rest' | 'land';
-export interface SimEvent { t: number; kind: HitKind; x: number; y: number; z: number; speed: number; surface: SurfaceId }
+export type HitKind = 'bounce' | 'prop' | 'well' | 'skip' | 'splash' | 'holed' | 'rest' | 'land' | 'core' | 'shield';
+export interface SimEvent { t: number; kind: HitKind; x: number; y: number; z: number; speed: number; surface: SurfaceId; core?: number }
 
 export interface SimOptions {
   /** Hole clock at impact. Moving hazards are a function of this, so shots replay exactly. */
@@ -51,6 +51,8 @@ export interface ShotResult {
   carry: number;
   total: number;
   apex: number;
+  /** Boss cores the ball struck, in order. */
+  cores: number[];
 }
 
 /** Advances a shot from strike to rest. Pure: the same inputs always give the same result. */
@@ -77,6 +79,11 @@ export function simulate(field: Field, from: { x: number; z: number }, L: Launch
   const capture = 2 * CUP_R * Math.sqrt(g / (2 * BALL_R)) * 0.95 * opt.cupBonus;
   const ev = (kind: HitKind, speed: number, surface: SurfaceId) => { events.push({ t, kind, x, y, z, speed, surface }); };
   const bd = field.bounds, far = field.oob * 1.7;
+  // The shield only matters while it is up, and never traps a ball that somehow starts inside it.
+  const sh = field.cupOpen ? null : field.shield;
+  const shield = sh && Math.hypot(from.x - sh.x, from.z - sh.z) > sh.r + 0.5 ? sh : null;
+  const struck: number[] = [], cp: Vec = { x: 0, y: 0, z: 0 };
+  const live = field.cores.map((_, i) => !field.broken[i]);
 
   while (t < MAX_T) {
     if (t * 60 >= frame) { path.push(x, y, z); frame++; }
@@ -143,7 +150,7 @@ export function simulate(field: Field, from: { x: number; z: number }, L: Launch
             carry = Math.hypot(x - from.x, z - from.z);
             if (opt.carryOnly) { ev('land', 0, surf); break; }
           }
-          if (vy < 0 && Math.hypot(x - field.pin.x, z - field.pin.z) < CUP_R * 0.75) {
+          if (vy < 0 && field.cupOpen && Math.hypot(x - field.pin.x, z - field.pin.z) < CUP_R * 0.75) {
             ev('holed', Math.hypot(vx, vy, vz), 'green'); outcome = 'holed'; break;
           }
           field.normal(x, z, n);
@@ -221,7 +228,7 @@ export function simulate(field: Field, from: { x: number; z: number }, L: Launch
       const sx = x - px, sz = z - pz, l2 = sx * sx + sz * sz;
       const k = l2 > 1e-12 ? clamp(((field.pin.x - px) * sx + (field.pin.z - pz) * sz) / l2, 0, 1) : 0;
       const miss = Math.hypot(px + sx * k - field.pin.x, pz + sz * k - field.pin.z);
-      if (miss < LIP) {
+      if (miss < LIP && field.cupOpen) {
         const v = Math.hypot(vx, vz);
         if (v < capture * 1.25 * Math.sqrt(1 - (miss / LIP) ** 2)) {
           x = field.pin.x; z = field.pin.z;
@@ -266,6 +273,36 @@ export function simulate(field: Field, from: { x: number; z: number }, L: Launch
       if (ny > 0.5 && -vn < 1) { vx += fx * 1.5; vz += fz * 1.5; vy += 0.8; grounded = false; }
     }
 
+    // Boss cores: a struck core shatters and the ball falls away from it, slowed.
+    for (let i = 0; i < live.length; i++) {
+      if (!live[i]) continue;
+      field.coreAt(i, opt.clock + t, cp);
+      const C = field.cores[i], dx = x - cp.x, dy = y - cp.y, dz = z - cp.z, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d >= C.r + BALL_R || d < 1e-6) continue;
+      const nx = dx / d, ny = dy / d, nz = dz / d, vn = vx * nx + vy * ny + vz * nz;
+      x = cp.x + nx * (C.r + BALL_R); y = cp.y + ny * (C.r + BALL_R); z = cp.z + nz * (C.r + BALL_R);
+      if (vn < 0) [vx, vy, vz, wx, wy, wz] = strike(vx, vy, vz, wx, wy, wz, { x: nx, y: ny, z: nz }, vn, 0.3, 0.3);
+      vx *= 0.5; vz *= 0.5; grounded = false;
+      live[i] = false; struck.push(i);
+      events.push({ t, kind: 'core', x, y, z, speed: Math.abs(vn), surface: 'wild', core: i });
+    }
+    if (shield) {
+      const dx = x - shield.x, dy = y - shield.y, dz = z - shield.z, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d < shield.r + BALL_R && d > 1e-6) {
+        const nx = dx / d, ny = dy / d, nz = dz / d;
+        x = shield.x + nx * (shield.r + BALL_R); y = shield.y + ny * (shield.r + BALL_R); z = shield.z + nz * (shield.r + BALL_R);
+        const vn = vx * nx + vy * ny + vz * nz;
+        if (vn < 0) {
+          [vx, vy, vz, wx, wy, wz] = strike(vx, vy, vz, wx, wy, wz, { x: nx, y: ny, z: nz }, vn, 0.45, 0.15);
+          if (-vn > 0.8 && ++propHits < 24) ev('shield', -vn, 'wild');
+        }
+        // The dome sheds the ball outwards rather than letting it sit on top.
+        const h = Math.hypot(nx, nz) || 1;
+        vx += (nx / h) * 1.2; vz += (nz / h) * 1.2;
+        grounded = false;
+      }
+    }
+
     if (x < bd.x0 - far || x > bd.x1 + far || z < bd.z0 - far || z > bd.z1 + far) { outcome = 'oob'; break; }
   }
 
@@ -275,7 +312,7 @@ export function simulate(field: Field, from: { x: number; z: number }, L: Launch
   return {
     path: new Float32Array(path), frames: path.length / 3, duration: t, events, outcome,
     end: { x, y, z }, drop: opt.carryOnly ? from : safeDrop(field, from, dropX, dropZ),
-    carry: carry < 0 ? total : carry, total, apex,
+    carry: carry < 0 ? total : carry, total, apex, cores: struck,
   };
 }
 

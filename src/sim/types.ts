@@ -52,6 +52,20 @@ export type PropKind =
 /** rot is degrees clockwise seen from above. size is [width, height, depth]. */
 export interface PropDef { kind: PropKind; at: Pt; rot?: number; size?: [number, number, number]; y?: number }
 
+/** A boss core: a sphere hanging over the hole, circling its station on the hole clock. */
+export interface CoreDef { at: Pt; y: number; r: number; orbit: number; period: number; phase: number }
+/** How the hole is set while a given number of cores are broken. Terrain never changes between phases. */
+export interface PhaseDef { wells?: WellDef[]; vents?: VentDef[]; /** Lowers the liquid by this much. */ drain?: number; line: string }
+export interface BossRig {
+  /** Gun hits that break one core. A golf ball breaks it outright. */
+  hp: number;
+  cores: CoreDef[];
+  /** Radius of the dome sealing the green until every core is broken. */
+  shield: number;
+  /** One per number of cores broken, from none to all. */
+  phases: PhaseDef[];
+}
+
 export interface HoleDef {
   name: string;
   par: number;
@@ -79,6 +93,9 @@ export interface HoleDef {
   tide?: number;
   /** The host's score on this hole. */
   rival: number;
+  /** Key into LOOKS, when the hole does not use its course's look. */
+  look?: string;
+  boss?: BossRig;
   intro: string;
 }
 
@@ -90,6 +107,19 @@ export interface CourseDef {
   twistDetail: string;
   host: HostDef;
   holes: HoleDef[];
+}
+
+export interface BossDef {
+  id: string;
+  planet: string;
+  name: string;
+  title: string;
+  blurb: string;
+  /** What one core is called, singular and plural. */
+  core: [string, string];
+  coreCol: string;
+  hole: HoleDef;
+  lines: { crack: string[]; broken: string[]; open: string; hit: string[]; win: string; lose: string };
 }
 
 export type HeadShape = 'visor' | 'slit' | 'orb' | 'mono' | 'frame' | 'lantern' | 'pipes' | 'plumb';

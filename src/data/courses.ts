@@ -1,4 +1,4 @@
-import type { CourseDef, PropDef } from '../sim/types';
+import type { BossDef, CourseDef, PropDef } from '../sim/types';
 
 /** A run of lamps down both sides of a line. */
 const lamps = (pairs: [number, number, number][]): PropDef[] =>
@@ -268,3 +268,96 @@ export const COURSES: CourseDef[] = [
   },
 ];
 export const course = (id: string) => COURSES.find((c) => c.id === id)!;
+
+/**
+ * One boss per planet: an optional fourth hole after a course, also playable on its own once reached. Three cores keep
+ * the green sealed. A golf ball breaks a core outright; the ship's gun breaks one with three hits, one per stroke.
+ */
+export const BOSSES: BossDef[] = [
+  {
+    id: 'appraiser', planet: 'vitrine', name: 'The Appraiser', title: 'Assessor of everything left behind',
+    blurb: 'It hung over the last green before the gallery was built. Three lenses circle it, weighing whatever comes near. While any lens is whole, the green stays sealed under glass, and the wells change their minds each time one breaks.',
+    core: ['lens', 'lenses'], coreCol: '#cfe8ff',
+    lines: {
+      crack: ['A hairline. Noted.', 'You have lowered the estimate.', 'That will show under magnification.'],
+      broken: ['One lens fewer. The valuation stands.', 'I see less of you now. Not none.', 'You are breaking the only instruments that ever took you seriously.'],
+      open: 'Then look at it yourself. The green is unsealed.',
+      hit: ['Hold still. You are being assessed.', 'Your craft is worth very little at this range.', 'Scratched. Depreciated.'],
+      win: 'Final appraisal: beyond price. That is not praise. It means nobody can keep you.',
+      lose: 'Kept, then. Every collection needs one piece it cannot explain.',
+    },
+    hole: {
+      name: 'The Appraiser', par: 6, seed: 881, look: 'appraiser',
+      line: [[0, 0, 6, 34], [0, 200, 4, 40], [-20, 380, 3, 44], [10, 560, 3, 44], [40, 740, 6, 38], [44, 820, 9, 30]],
+      green: { rx: 26, rz: 22, tilt: [0.008, 0.012], bumps: 0.4, lift: 1, wobble: 0.6 },
+      pin: [-4, 2],
+      mirrors: [{ at: [0, 160], hw: 22, hl: 40, h: 4.6 }, { at: [8, 610], hw: 20, hl: 36, h: 3.2, rot: 8 }],
+      sand: [{ at: [8, 790], rx: 9, rz: 14, depth: 1.8 }, { at: [82, 812], rx: 8, rz: 12, depth: 1.6 }],
+      props: [
+        { kind: 'frame', at: [0, 95], size: [84, 62, 3] }, { kind: 'bench', at: [-9, 8], rot: 70 },
+        { kind: 'monolith', at: [-96, 520], size: [14, 90, 4] }, { kind: 'monolith', at: [130, 700], size: [12, 110, 4], rot: 90 },
+      ],
+      wells: [{ at: [-90, 420], y: 40, r: 7, reach: 130, strength: 9 }],
+      boss: {
+        hp: 3, shield: 44,
+        cores: [
+          { at: [-14, 300], y: 13, r: 8, orbit: 24, period: 28, phase: 0 },
+          { at: [26, 500], y: 14, r: 8, orbit: 28, period: 34, phase: 2.1 },
+          { at: [40, 680], y: 15, r: 8, orbit: 22, period: 22, phase: 4.2 },
+        ],
+        phases: [
+          { line: 'Three lenses. Each one is looking at you.' },
+          { wells: [{ at: [-90, 420], y: 40, r: 7, reach: 130, strength: -9 }, { at: [100, 600], y: 36, r: 6, reach: 110, strength: 9 }], line: 'The wells have turned over. Aim where they want you to go now.' },
+          { wells: [{ at: [-90, 420], y: 40, r: 7, reach: 130, strength: 9 }, { at: [100, 600], y: 36, r: 6, reach: 110, strength: -9 }, { at: [-40, 700], y: 30, r: 5, reach: 90, strength: 8 }], line: 'A third well has opened by the green. It is getting desperate.' },
+          { wells: [{ at: [44, 900], y: 24, r: 6, reach: 70, strength: 5 }], line: 'The glass is down. Behind the green its eye has opened, and it pulls.' },
+        ],
+      },
+      wind: [4, 40], rival: 6,
+      intro: 'It has been hanging there since before the frames. Break its three lenses, with the ball or the pulse, and the glass over the green comes down.',
+    },
+  },
+  {
+    id: 'lowvoice', planet: 'undertow', name: 'The Low Voice', title: 'What has been breathing under the town',
+    blurb: 'It sang the streetlights down one at a time and keeps them in its throat. While it holds them the green stays under its breath and the water climbs with every stroke. Free a light and the water steps back, but the vents breathe faster.',
+    core: ['light', 'lights'], coreCol: '#ffb35c',
+    lines: {
+      crack: ['Mmm.', 'The note bends.', 'Lower. You are making it hum lower.'],
+      broken: ['That one was warm. Take it.', 'Fewer lights. I do not mind the dark.', 'You sound like the ones who left.'],
+      open: 'Breathe, then. I will wait under the green.',
+      hit: ['Fly lower. I can hear the engine.', 'Your hull is out of tune.', 'There. Now you hum too.'],
+      win: 'The street is lit again. Someone will come home to it. Not me.',
+      lose: 'Stay. The water is warm once it is over your ears.',
+    },
+    hole: {
+      name: 'The Low Voice', par: 6, seed: 913, look: 'lowvoice',
+      line: [[0, 0, 4, 17], [4, 100, 2.6, 20], [-16, 200, 2.4, 21], [10, 300, 2.6, 20], [-6, 390, 3.8, 18], [-10, 445, 5.4, 15]],
+      green: { rx: 13, rz: 11, tilt: [0.01, 0.016], bumps: 0.35, lift: 0.7, wobble: 0.5 },
+      pin: [2, 1],
+      basins: [{ at: [-62, 150], rx: 28, rz: 60, depth: 3 }, { at: [58, 250], rx: 26, rz: 70, depth: 3 }, { at: [-56, 360], rx: 24, rz: 34, depth: 3 }],
+      sand: [{ at: [-30, 440], rx: 4.5, rz: 8, depth: 1 }, { at: [12, 452], rx: 4, rz: 7, depth: 0.9 }],
+      vents: [{ at: [30, 160], r: 13, height: 50, lift: 20, period: 9, phase: 0 }, { at: [-32, 300], r: 13, height: 50, lift: 20, period: 9, phase: 3 }],
+      props: [
+        ...lamps([[2, 50, 22], [-6, 200, 24], [6, 280, 23]]),
+        { kind: 'lung', at: [30, 160], size: [7, 9, 7], y: 0.5 }, { kind: 'lung', at: [-32, 300], size: [7, 9, 7], y: 0.5 },
+        { kind: 'house', at: [-44, 230], rot: -80, y: 1.5 }, { kind: 'house', at: [44, 330], rot: 90, y: 1.5 }, { kind: 'booth', at: [-8, 5], rot: 60 },
+      ],
+      wind: [4, -30], tide: 0.13, rival: 6,
+      boss: {
+        hp: 3, shield: 20,
+        cores: [
+          { at: [0, 130], y: 4.2, r: 3.4, orbit: 9, period: 16, phase: 0 },
+          { at: [-8, 255], y: 4.5, r: 3.4, orbit: 10, period: 13, phase: 2 },
+          { at: [-4, 360], y: 4.8, r: 3.4, orbit: 8, period: 11, phase: 4 },
+        ],
+        phases: [
+          { line: 'Three lights in its throat. The water is listening for your strokes.' },
+          { vents: [{ at: [30, 160], r: 13, height: 50, lift: 21, period: 7, phase: 0 }, { at: [-32, 300], r: 13, height: 50, lift: 21, period: 7, phase: 2.3 }], drain: 0.5, line: 'The water steps back. The vents have started to hurry.' },
+          { vents: [{ at: [30, 160], r: 13, height: 50, lift: 22, period: 5.5, phase: 0 }, { at: [-32, 300], r: 13, height: 50, lift: 22, period: 5.5, phase: 1.8 }], drain: 1, line: 'Another step down. It is breathing fast and shallow now.' },
+          { vents: [{ at: [30, 160], r: 13, height: 50, lift: 22, period: 4.5, phase: 0 }, { at: [-32, 300], r: 13, height: 50, lift: 22, period: 4.5, phase: 1.5 }], drain: 1.6, line: 'Every light is out of it. The green is open, and it is panting.' },
+        ],
+      },
+      intro: 'It took the lights. It is underneath us, under the green. Shoot them loose, or hit them loose. Every stroke you take, it lets more water in.',
+    },
+  },
+];
+export const bossFor = (planetId: string) => BOSSES.find((b) => b.planet === planetId)!;

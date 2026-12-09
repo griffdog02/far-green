@@ -1,6 +1,6 @@
 import { clamp, DEG, lerp, Noise, smooth } from './math';
 import { collidersFor, placeProps, type Collider, type PlacedProp } from './props';
-import type { HoleDef, PlanetDef, SurfaceId, VentDef, WellDef } from './types';
+import type { CoreDef, HoleDef, PlanetDef, SurfaceId, VentDef, WellDef } from './types';
 
 /** Everything known about one point of ground. The distance fields are negative inside a region. */
 export interface Sample { h: number; edge: number; fair: number; green: number; sand: number; mirror: number; tee: number }
@@ -24,9 +24,15 @@ export class Field {
   readonly tee: Vec;
   readonly pin: Vec;
   readonly props: PlacedProp[];
-  readonly colliders: Collider[];
-  readonly wells: (WellDef & { x: number; z: number; cy: number })[];
-  readonly vents: (VentDef & { x: number; z: number; base: number })[];
+  colliders: Collider[] = [];
+  wells: (WellDef & { x: number; z: number; cy: number })[] = [];
+  vents: (VentDef & { x: number; z: number; base: number })[] = [];
+  /** Boss cores, with the ground height under each station. */
+  readonly cores: (CoreDef & { x: number; z: number; cy: number })[];
+  /** Which cores are broken. Empty on an ordinary hole. */
+  broken: boolean[] = [];
+  /** The dome over the green, centred on the green pad. */
+  readonly shield: { x: number; y: number; z: number; r: number } | null;
   readonly wind: { x: number; z: number; speed: number };
   readonly greenC: { x: number; z: number };
   readonly oob: number;
@@ -37,6 +43,8 @@ export class Field {
   private n2: Noise;
   private greenH: number;
   private tmp = newSample();
+  private propColliders: Collider[];
+  private strokes = 0;
 
   constructor(readonly hole: HoleDef, readonly planet: PlanetDef) {
     this.n = new Noise(hole.seed);
@@ -60,15 +68,45 @@ export class Field {
     this.pin = at(g.x + hole.pin[0], g.z - hole.pin[1]);
     const a = hole.wind[1] * DEG;
     this.wind = { speed: hole.wind[0], x: Math.sin(a) * hole.wind[0], z: -Math.cos(a) * hole.wind[0] };
-    this.wells = (hole.wells ?? []).map((w) => ({ ...w, x: w.at[0], z: -w.at[1], cy: this.height(w.at[0], -w.at[1]) + w.y }));
-    this.vents = (hole.vents ?? []).map((v) => ({ ...v, x: v.at[0], z: -v.at[1], base: this.height(v.at[0], -v.at[1]) }));
     this.props = placeProps(hole, planet, (x, z) => this.height(x, z), (x, z) => this.edge(x, z));
-    this.colliders = this.props.flatMap(collidersFor);
+    this.propColliders = this.props.flatMap(collidersFor);
+    const B = hole.boss;
+    this.cores = (B?.cores ?? []).map((c) => ({ ...c, x: c.at[0], z: -c.at[1], cy: this.height(c.at[0], -c.at[1]) + c.y }));
+    this.shield = B ? { x: this.greenC.x, y: this.greenH, z: this.greenC.z, r: B.shield } : null;
+    this.setBroken(this.cores.map(() => false));
+  }
+
+  /** Breaking cores moves the hole on to its next phase: new wells, new vents, lower liquid. */
+  setBroken(broken: boolean[]) {
+    this.broken = [...broken];
+    const ph = this.phaseDef;
+    const W = ph?.wells ?? this.hole.wells ?? [], Vn = ph?.vents ?? this.hole.vents ?? [];
+    this.wells = W.map((w) => ({ ...w, x: w.at[0], z: -w.at[1], cy: this.height(w.at[0], -w.at[1]) + w.y }));
+    this.vents = Vn.map((v) => ({ ...v, x: v.at[0], z: -v.at[1], base: this.height(v.at[0], -v.at[1]) }));
+    this.colliders = [...this.propColliders];
     for (const w of this.wells) this.colliders.push({ t: 'ball', x: w.x, y: w.cy, z: w.z, r: w.r });
+    this.setStrokes(this.strokes);
+  }
+
+  /** How many cores are broken. */
+  get phase() { return this.broken.filter(Boolean).length; }
+  get phaseDef() { return this.hole.boss?.phases[this.phase]; }
+  /** The cup can be played into: always on an ordinary hole, and on a boss hole once every core is broken. */
+  get cupOpen() { return this.broken.every(Boolean); }
+
+  /** Where a core is at a moment of the hole clock. */
+  coreAt(i: number, time: number, out: Vec): Vec {
+    const c = this.cores[i], a = c.phase + (time / c.period) * Math.PI * 2;
+    out.x = c.x + Math.cos(a) * c.orbit; out.z = c.z + Math.sin(a) * c.orbit;
+    out.y = c.cy + Math.sin(a * 2) * c.r * 0.25;
+    return out;
   }
 
   /** The tide: liquid height after a number of strokes on this hole. */
-  setStrokes(strokes: number) { this.liquid = this.planet.liquidLevel + (this.hole.tide ?? 0) * strokes; }
+  setStrokes(strokes: number) {
+    this.strokes = strokes;
+    this.liquid = this.planet.liquidLevel + (this.hole.tide ?? 0) * strokes - (this.phaseDef?.drain ?? 0);
+  }
 
   private buildLine() {
     const P = this.hole.line;

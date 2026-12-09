@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COURSES } from '../src/data/courses';
+import { BOSSES, COURSES } from '../src/data/courses';
 import { GOLFERS } from '../src/data/golfers';
 import { PLANETS, planet } from '../src/data/planets';
 import { flatCarry, FULL_SIM, simulate } from '../src/sim/ball';
@@ -168,5 +168,77 @@ describe('house rules', () => {
     expect(r.player.lie).toBe('tee');
     expect(r.log.length).toBe(0);
     expect(r.canUndo).toBe(false);
+  });
+});
+
+/** While cores stand, aims at them across the bag, and otherwise sets up the next attempt. Once the shield is down, plays the ordinary bot. */
+function bossBot(round: Round): ShotInput {
+  const { field, player: p, planet: pl } = round;
+  if (field.cupOpen) return bot(round);
+  const cp = { x: 0, y: 0, z: 0 };
+  const live = field.cores.map((_, i) => i).filter((i) => !field.broken[i]);
+  const near = live.map((i) => { field.coreAt(i, 1, cp); return { i, x: cp.x, z: cp.z, d: Math.hypot(cp.x - p.pos.x, cp.z - p.pos.z) }; }).sort((a, b) => a.d - b.d);
+  let best = bot(round), score = 1e9;
+  const clubs = p.lie === 'green' ? (['PW', 'SW', 'LW'] as const) : (['D', '3W', '5H', '4I', '5I', '6I', '7I', '8I', '9I', 'PW', 'SW', 'LW'] as const);
+  for (const t of near.slice(0, 2)) {
+    const aim = Math.atan2(t.x - p.pos.x, -(t.z - p.pos.z));
+    const kinds = [...clubs.map((club) => ({ club, type: 'full' as const })), ...(p.lie === 'tee' ? [] : (['PW', 'SW', 'LW'] as const).flatMap((club) => [{ club, type: 'pitch' as const }, { club, type: 'punch' as const }]))];
+    for (const { club, type } of kinds) for (let a = 0; a < 7; a++) for (const power of [0.45, 0.55, 0.65, 0.75, 0.85, 1]) {
+      if (club === 'D' && p.lie !== 'tee') continue;
+      const i = base({ club, type, aim: aim + (a / 6 - 0.5) * 0.16, power, clock: 1 });
+      const r = simulate(field, p.pos, buildLaunch(i, p.golfer, pl, p.lie), { ...FULL_SIM, clock: 1, dt: 1 / 120 });
+      // Otherwise finish a mid-iron away from the nearest core still standing, on dry ground.
+      const left = near.filter((n) => !r.cores.includes(n.i));
+      const rest = left.length ? Math.min(...left.map((n) => Math.abs(Math.hypot(n.x - r.end.x, n.z - r.end.z) - pl.driverCarry * 0.4))) : 0;
+      const surf = field.surface(r.end.x, r.end.z);
+      const v = -1000 * r.cores.length + (r.outcome === 'rest' ? 0 : 400) + rest + (surf === 'wild' ? 25 : surf === 'sand' ? 15 : 0);
+      if (v < score) { score = v; best = i; }
+    }
+  }
+  return best;
+}
+
+describe('bosses', () => {
+  for (const b of BOSSES) {
+    it(`${b.name} can be beaten`, () => {
+      const c = COURSES.find((k) => k.planet === b.planet)!;
+      const round = new Round(c, planet(b.planet), [wren], [b.hole]);
+      const f = round.field, hole = round.def;
+      expect(f.cupOpen).toBe(false);
+      expect(f.surface(0, 0)).toBe('tee');
+      expect(f.surface(f.pin.x, f.pin.z)).toBe('green');
+      f.setStrokes(hole.par + STROKE_LIMIT);
+      expect(f.surface(f.pin.x, f.pin.z), 'cup stays dry').toBe('green');
+      f.setStrokes(0);
+      const trace: string[] = [];
+      while (!round.holeDone) {
+        const i = bossBot(round), from = round.distance();
+        const o = round.play(i);
+        trace.push(`${from.toFixed(0)}m ${i.club}/${i.type}@${i.power}>${o.result.outcome}${o.broke.length ? ` broke ${o.broke}` : ''} cores ${round.hp} ${round.player.lie}`);
+      }
+      console.log(`${b.name} par ${hole.par}: ${round.player.card[0]}\n   ${trace.join('\n   ')}`);
+      expect(round.field.cupOpen, trace.join(' | ')).toBe(true);
+      expect(round.player.card[0], trace.join(' | ')).toBeLessThanOrEqual(hole.par + 2);
+    }, 240000);
+  }
+
+  it('seals the cup until every core is broken, and the gun breaks a core in three strokes', () => {
+    const b = BOSSES[1], c = COURSES.find((k) => k.planet === b.planet)!;
+    const r = new Round(c, planet(b.planet), [wren], [b.hole]);
+    const pin = r.field.pin;
+    expect(r.crack(0)).toBe('cracked');
+    expect(r.crack(0)).toBe(null);
+    r.play(base({ club: '9I', power: 0.3, aim: 1 }));
+    expect(r.crack(0)).toBe('cracked');
+    r.play(base({ club: '9I', power: 0.3, aim: 1 }));
+    expect(r.crack(0)).toBe('broken');
+    expect(r.field.phase).toBe(1);
+    expect(r.field.liquid).toBeLessThan(r.planet.liquidLevel + b.hole.tide! * 2);
+    // A putt straight at the sealed cup is turned away by the shield.
+    r.player.pos = { x: pin.x, z: pin.z + 30 };
+    const sealed = r.play(base({ club: 'PT', type: 'putt', aim: 0, power: 1, puttRange: 40 }));
+    expect(sealed.result.outcome).not.toBe('holed');
+    r.undo();
+    expect(r.field.phase).toBe(1);
   });
 });

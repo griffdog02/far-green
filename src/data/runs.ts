@@ -1,6 +1,6 @@
 /**
  * The flights between holes. Each course host races you to the next tee, and each planet has a small story that runs
- * through its four legs. Leg n is flown before hole n + 2.
+ * through its legs. Leg n is flown before hole n + 2. The last leg leads to the planet's boss.
  */
 export interface Leg { before: string; win: string; lose: string }
 export interface RunDef {
@@ -24,6 +24,11 @@ export const RUNS: Record<string, RunDef> = {
         win: 'You outran the collection. It will remember that, the way glass remembers anything.',
         lose: 'The glass prefers me. It always has. I think it knows I am the one who dusts it.',
       },
+      {
+        before: 'Above the last room there is something that was never acquired. It has been appraising the collection longer than I have. Race me to it. Whoever arrives first is the one it looks at.',
+        win: 'It is looking at you now. Do not look back for too long.',
+        lose: 'It saw me first. It always does. Go on. It will get to you.',
+      },
     ],
   },
   plumbline: {
@@ -38,6 +43,11 @@ export const RUNS: Record<string, RunDef> = {
         before: 'The second body is closer than it was yesterday. Through the markers, quickly, before it notices we are measuring it.',
         win: 'It noticed you. Good. Now I know it can.',
         lose: 'It watched me pass and did nothing. That is worse, somehow.',
+      },
+      {
+        before: 'There is a mass over the far green that bends every instrument I own. Fly my line to it. I want one honest reading before it breaks something else.',
+        win: 'You arrived first and the needles held. Strange. Hold your nerve down there.',
+        lose: 'It pulled me in ahead of you. I could not have stopped if I tried.',
       },
     ],
   },
@@ -54,6 +64,11 @@ export const RUNS: Record<string, RunDef> = {
         win: 'You got there first. Did you see who was standing in the doorway? Do not tell me.',
         lose: 'It closed before you arrived. It does that for strangers. Stay longer and it will open for you.',
       },
+      {
+        before: 'Every light it put out is under that last green. I can hear it humming through the floorboards. Fly with me. Fast, before the water rises over the road.',
+        win: 'First there. Bring them back up. I will keep a lamp lit to guide them.',
+        lose: 'It heard my engine before yours. It knows me. It will want to meet you.',
+      },
     ],
   },
   breathing: {
@@ -68,6 +83,11 @@ export const RUNS: Record<string, RunDef> = {
         before: 'It has learned to hold its breath. So will we. Fly low through the reeds. It listens for engines.',
         win: 'Quiet and quick. It is still holding. So, I notice, am I.',
         lose: 'It breathed out as you passed. I felt it in my teeth. Play gently from here.',
+      },
+      {
+        before: 'The thing that learned our rhythm is singing on its own now, under the last green. Race me to it, and keep your engine quiet.',
+        win: 'You beat the breath. It noticed. Now take back what it swallowed.',
+        lose: 'It breathed in as I passed and I went with it. Mind the vents. They are its now.',
       },
     ],
   },

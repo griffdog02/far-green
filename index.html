@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Far Green: golf on planets that should be empty. Runs in the browser.">
+  <meta name="theme-color" content="#07090d">
+  <title>Far Green</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+</head>
+<body>
+  <canvas id="view" aria-label="Game view"></canvas>
+  <div id="ui">
+    <div id="hud" data-mode="none">
+      <div class="hole panel">
+        <strong id="h-hole"></strong>
+        <span id="h-info"></span>
+        <span id="h-score"></span>
+      </div>
+      <div class="pin panel">
+        <div class="far"><strong id="h-pin"></strong><span id="h-rise"></span></div>
+        <div class="air">
+          <svg id="h-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 L12 22 M12 2 L6 9 M12 2 L18 9"/></svg>
+          <span><b id="h-wind"></b> wind</span>
+          <span id="h-grav"></span>
+        </div>
+      </div>
+      <div class="bag panel">
+        <div id="types" role="group" aria-label="Shot type"></div>
+        <div class="club">
+          <button data-do="club" data-v="-1" aria-label="Longer club">&minus;</button>
+          <div><strong id="h-club"></strong><span id="h-carry"></span></div>
+          <button data-do="club" data-v="1" aria-label="Shorter club">+</button>
+        </div>
+        <p><span id="h-lie"></span>. <span id="h-note"></span></p>
+      </div>
+      <div class="swing panel">
+        <div id="meter"><div id="fill"></div><i id="full"></i><i id="plan"></i></div>
+        <div class="path"><i></i><b id="drift"></b></div>
+        <span id="pct"></span>
+      </div>
+      <div id="race" class="panel"><strong id="r-pos"></strong><span id="r-gate"></span><div class="boost"><i id="r-boost"></i></div><span id="r-note"></span></div>
+      <div class="acts">
+        <button data-do="survey">Survey <kbd>V</kbd></button>
+        <button data-do="board">Board ship <kbd>B</kbd></button>
+        <button id="b-glimpse" data-do="glimpse" aria-pressed="false">Glimpse <b id="h-glimpse"></b> <kbd>G</kbd></button>
+        <button id="b-mull" data-do="mulligan" hidden>Mulligan <kbd>M</kbd></button>
+        <button class="go" data-do="address">Address ball <kbd>Space</kbd></button>
+      </div>
+      <div id="padwrap" class="panel">
+        <span class="t">Topspin</span>
+        <div id="pad" role="application" aria-label="Strike point. Drag, or use W A S D">
+          <svg viewBox="-50 -50 100 100" aria-hidden="true">
+            <circle r="48"/><path d="M-48 0 H48 M0 -48 V48"/><circle r="26"/>
+          </svg>
+          <i id="dot"></i>
+        </div>
+        <span class="b">Backspin</span>
+        <div class="read"><b id="s-shape"></b><b id="s-spin"></b></div>
+      </div>
+      <div id="ring" hidden><i></i><b></b></div>
+    </div>
+    <div id="line" aria-live="polite"></div>
+    <div id="toast" aria-live="polite"></div>
+    <div id="prompt"></div>
+    <div id="transit"></div>
+    <div id="screen" hidden></div>
+    <div id="modal" hidden></div>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

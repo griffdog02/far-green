@@ -1,0 +1,308 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import type { Field } from '../sim/field';
+import type { GolferDef, HostDef } from '../sim/types';
+import { applyLook, glow, LOOKS, makeLiquid, makeSky, NOISE_GLSL, std, U, type Look } from './atmo';
+import { Figure } from './figure';
+import { Props } from './props';
+import { Ribbon } from './ribbon';
+import { Ship } from './ship';
+import { StarMap } from './starmap';
+import { Slicer, Terrain, terrainUniforms } from './terrain';
+
+export type Quality = 'low' | 'medium' | 'high';
+const QUALITY = {
+  low: { px: 0.8, msaa: 0, bloom: false, shadow: 1024, detail: 1.6, density: 0.35 },
+  medium: { px: 1.25, msaa: 4, bloom: true, shadow: 2048, detail: 1.1, density: 0.8 },
+  high: { px: 2, msaa: 4, bloom: true, shadow: 4096, detail: 0.85, density: 1.25 },
+};
+
+const FinalShader = {
+  uniforms: {
+    tDiffuse: { value: null }, uTime: U.uTime, uTripFx: { value: 0 }, uWarp: { value: 0 }, uFade: { value: 1 }, uExposure: { value: 1 }, uAspect: { value: 1 },
+  },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse; uniform float uTime,uTripFx,uWarp,uFade,uExposure,uAspect; varying vec2 vUv; ${NOISE_GLSL}
+    vec3 aces(vec3 x){ return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.); }
+    void main(){
+      vec2 c=vUv-.5; float r2=dot(c,c);
+      vec2 uv=vUv+c*r2*uTripFx*.05*sin(uTime*.7)+vec2(sin(vUv.y*9.+uTime*.8),cos(vUv.x*8.+uTime*.6))*.0016*uTripFx;
+      float ca=(.0012+.008*uTripFx)*r2*4.+uWarp*.02;
+      vec3 col=vec3(texture2D(tDiffuse,uv+c*ca).r,texture2D(tDiffuse,uv).g,texture2D(tDiffuse,uv-c*ca).b);
+      if(uWarp>0.){
+        // Transit: a corridor of doorways, seen from inside the jump.
+        vec2 p=c*vec2(uAspect,1.); p+=vec2(sin(uTime*.9),cos(uTime*.7))*.03; float tw=sin(uTime*.35)*.25; p=mat2(cos(tw),-sin(tw),sin(tw),cos(tw))*p;
+        vec2 q=abs(p)*vec2(1.5,1.); float m=max(q.x,q.y)+1e-3; float z=.35/m+uTime*3.2;
+        float id=floor(z), f=fract(z); float edge=smoothstep(.0,.05,f)*smoothstep(.2,.06,f);
+        float h=hash12(vec2(id,3.)); float side=q.x>q.y?p.y:p.x;
+        float streak=pow(vnoise(vec2(side/m*26.,id*.5)),9.)*1.6;
+        vec3 w=iris(id*.031+uTime*.05)*edge*(.4+h)*.95+vec3(.55,.8,.85)*streak*smoothstep(.02,.4,m);
+        w*=smoothstep(.015,.2,m); w+=vec3(.75,1.,.9)*exp(-m*22.)*1.6;
+        col=mix(col,w,smoothstep(0.,1.,uWarp));
+      }
+      col=aces(col*uExposure*.82);
+      col=pow(col,vec3(1./2.2));
+      col*=1.-r2*.55;
+      col+=(hash12(gl_FragCoord.xy+fract(uTime)*91.)-.5)*.028;
+      gl_FragColor=vec4(col*uFade,1.);
+    }`,
+};
+
+/**
+ * Runs before bloom. A single invalid pixel would be blurred over the whole frame and turn it black, so those are
+ * removed here. The ceiling also keeps tiny specular glints from flaring.
+ */
+const GuardShader = {
+  uniforms: { tDiffuse: { value: null } },
+  vertexShader: FinalShader.vertexShader,
+  fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv; float ok(float v){ return v>=0.?min(v,12.):0.; }
+    void main(){ vec3 c=texture2D(tDiffuse,vUv).rgb; gl_FragColor=vec4(ok(c.r),ok(c.g),ok(c.b),1.); }`,
+};
+
+/** Owns the renderer and everything visible. Knows nothing about rules or input. */
+export class World {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly camera = new THREE.PerspectiveCamera(48, 1, 0.1, 9000);
+  readonly scene = new THREE.Scene();
+  readonly ship = new Ship();
+  readonly map: StarMap;
+  readonly trail = new Ribbon(5000, '#d9fff0', 2.2, false);
+  readonly preview = new Ribbon(700, '#7dffc0', 1.7, true);
+  golfer: Figure | null = null;
+  host: Figure | null = null;
+  terrain: Terrain | null = null;
+  look: Look = LOOKS.gallery;
+  reduceFx = false;
+  /** Extra hallucination, eased towards by the game while the ball is high. */
+  trip = 0;
+  /** Tighter, sharper shadows while the camera is near the golfer. */
+  closeUp = false;
+
+  private composer!: EffectComposer;
+  private renderPass!: RenderPass;
+  private bloom: UnrealBloomPass | null = null;
+  private final = new ShaderPass(FinalShader);
+  private sun = new THREE.DirectionalLight('#fff', 3);
+  private focus = new THREE.Vector3();
+  private sky = makeSky();
+  private hole = new THREE.Group();
+  private props: Props | null = null;
+  private liquid: THREE.Mesh | null = null;
+  private field: Field | null = null;
+  private ball: THREE.Mesh;
+  private ballPos = new THREE.Vector3();
+  private pinTop: THREE.Object3D | null = null;
+  private env: THREE.WebGLRenderTarget | null = null;
+  private q: Quality = 'medium';
+  private pulseR = 0;
+  private pulseOn = 0;
+  time = 0;
+  showMap = true;
+
+  constructor(canvas: HTMLCanvasElement, quality: Quality) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.scene.fog = new THREE.Fog('#000', 1, 2);
+    this.ball = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), std({ color: '#ffffff', roughness: 0.35, emissive: '#dffff0', emissiveIntensity: 0.35 }));
+    this.ball.castShadow = true;
+    this.sun.castShadow = true;
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.015;
+    this.scene.add(this.sky, this.hole, this.sun, this.sun.target, this.ball, this.trail.mesh, this.preview.mesh, this.ship.root);
+    this.map = new StarMap();
+    this.setQuality(quality);
+    addEventListener('resize', () => this.resize());
+  }
+
+  setQuality(q: Quality) {
+    this.q = q;
+    const Q = QUALITY[q];
+    this.composer?.dispose();
+    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    this.composer = new EffectComposer(this.renderer, new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: Q.msaa }));
+    this.renderPass = new RenderPass(this.scene, this.camera);
+    this.composer.addPass(this.renderPass);
+    this.composer.addPass(new ShaderPass(GuardShader));
+    this.bloom = Q.bloom ? new UnrealBloomPass(new THREE.Vector2(256, 256), 0.32, 0.6, 1) : null;
+    if (this.bloom) this.composer.addPass(this.bloom);
+    this.final = new ShaderPass(FinalShader);
+    this.composer.addPass(this.final);
+    this.sun.shadow.mapSize.set(Q.shadow, Q.shadow);
+    this.sun.shadow.map?.dispose();
+    this.sun.shadow.map = null;
+    this.resize();
+  }
+
+  resize() {
+    const w = innerWidth, h = innerHeight, px = Math.min(devicePixelRatio * (this.q === 'low' ? 0.8 : 1), QUALITY[this.q].px);
+    this.renderer.setPixelRatio(px);
+    this.renderer.setSize(w, h, false);
+    this.composer.setPixelRatio(px);
+    this.composer.setSize(w, h);
+    this.camera.aspect = this.map.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.map.camera.updateProjectionMatrix();
+    for (const r of [this.trail, this.preview]) r.mat.uniforms.uRes.value.set(w, h);
+    this.final.uniforms.uAspect.value = w / h;
+  }
+
+  set warp(v: number) { this.final.uniforms.uWarp.value = v; }
+  set fade(v: number) { this.final.uniforms.uFade.value = v; }
+
+  async loadHole(field: Field, courseId: string, golfer: GolferDef, host: HostDef) {
+    const slice = new Slicer(), Q = QUALITY[this.q];
+    this.unload();
+    this.field = field;
+    this.look = LOOKS[courseId];
+    applyLook(this.look);
+    U.uLiquid.value = field.liquid;
+    this.final.uniforms.uExposure.value = this.look.exposure;
+    this.sun.color.set(this.look.sunCol);
+    this.sun.intensity = this.look.sunPower;
+
+    const pm = new THREE.PMREMGenerator(this.renderer), es = new THREE.Scene();
+    es.add(makeSky());
+    this.env = pm.fromScene(es, 0.02, 0.1, 10);
+    pm.dispose();
+    this.scene.environment = this.env.texture;
+    this.scene.environmentIntensity = this.look.ambient;
+
+    this.terrain = await new Terrain(field, this.look, Q.detail).build(slice);
+    this.hole.add(this.terrain.group);
+    this.props = await new Props(field, this.look, Q.density).build(this.terrain, slice);
+    this.hole.add(this.props.group);
+    this.liquid = makeLiquid(this.look);
+    this.hole.add(this.liquid);
+    this.buildPin(field);
+
+    this.golfer = new Figure({ head: golfer.head, suit: golfer.suit, accent: golfer.accent });
+    this.host = new Figure({ head: host.head, suit: host.coat, accent: host.accent, coat: true, height: 2.05 });
+    this.hole.add(this.golfer.root, this.host.root);
+    const hx = 5.2, hz = -6.5;
+    this.host.root.position.set(hx, this.ground(hx, hz), hz);
+    this.host.root.rotation.y = Math.atan2(-(0 - hz), 0 - hx);
+    this.trail.clear();
+    this.preview.clear();
+    // Compile now, while the transit still covers the screen.
+    this.camera.position.set(0, field.tee.y + 2, 6);
+    this.camera.lookAt(0, field.tee.y, -20);
+    await this.renderer.compileAsync(this.scene, this.camera);
+  }
+
+  private unload() {
+    this.terrain?.dispose();
+    this.props?.dispose();
+    this.golfer?.dispose();
+    this.host?.dispose();
+    this.env?.dispose();
+    this.hole.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
+    this.hole.clear();
+    this.terrain = null; this.props = null; this.golfer = null; this.host = null;
+  }
+
+  private buildPin(f: Field) {
+    const g = new THREE.Group(), s = f.planet.scale, h = 2 + s * 1.3;
+    const y = this.ground(f.pin.x, f.pin.z);
+    g.position.set(f.pin.x, y, f.pin.z);
+    const n = f.normal(f.pin.x, f.pin.z, { x: 0, y: 1, z: 0 });
+    const cup = new THREE.Group();
+    cup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(n.x, n.y, n.z));
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(0.13, 40).rotateX(-Math.PI / 2), glow('#000000'));
+    disc.position.y = 0.012;
+    const rim = new THREE.Mesh(new THREE.RingGeometry(0.13, 0.15, 48).rotateX(-Math.PI / 2), glow('#9dffd0', 1.4));
+    rim.position.y = 0.014;
+    cup.add(disc, rim);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.018, h, 10), std({ color: '#e8ece8', roughness: 0.3 }));
+    pole.position.y = h / 2;
+    pole.castShadow = true;
+    const top = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.62, 0.02).translate(0, -0.31, 0), glow('#57ffa6', 3));
+    top.position.y = h;
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.11 * s, 0.11 * s, 150 * s, 10, 1, true).translate(0, 75 * s, 0), new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      uniforms: { uTime: U.uTime, uH: { value: 150 * s } },
+      vertexShader: 'varying float y,vD; uniform float uH; void main(){ y=position.y/uH; vec4 m=modelViewMatrix*vec4(position,1.); vD=-m.z; gl_Position=projectionMatrix*m; }',
+      fragmentShader: 'varying float y,vD; uniform float uTime; void main(){ float a=(.12+.88*smoothstep(15.,130.,vD))*pow(clamp(1.-y,0.,1.),2.2)*.34*smoothstep(0.,.03,y)*(.75+.25*sin(y*60.-uTime*2.)); gl_FragColor=vec4(vec3(.2,1.,.55)*a,1.); }',
+    }));
+    g.add(cup, pole, top, beam);
+    this.pinTop = g;
+    this.hole.add(g);
+  }
+
+  /** Height of the visible ground. */
+  ground(x: number, z: number): number { return this.terrain ? this.terrain.meshHeight(x, z) : 0; }
+  /** Ground or liquid, whichever is higher. Used by the ship and cameras. */
+  surface(x: number, z: number): number { return Math.max(this.ground(x, z), U.uLiquid.value); }
+
+  setBall(x: number, y: number, z: number, visible = true) {
+    this.ball.visible = visible;
+    if (this.field && this.terrain) {
+      // Near the ground, shift from the ideal surface to the drawn one.
+      const h = this.field.height(x, z), k = Math.max(0, 1 - (y - h) / 0.8);
+      y += (this.terrain.meshHeight(x, z) - h) * k;
+    }
+    this.ballPos.set(x, y, z);
+  }
+  get ballAt() { return this.ballPos; }
+
+  setFocus(x: number, y: number, z: number) { this.focus.set(x, y, z); }
+  setTarget(x: number, z: number, r: number, on: number) { terrainUniforms.uTarget.value.set(x, z, r, on); }
+  setRead(v: number) { terrainUniforms.uRead.value = v; }
+  setLiquid(level: number, dt: number) { U.uLiquid.value += (level - U.uLiquid.value) * (1 - Math.exp(-dt * 0.9)); }
+
+  /** Sends a contour ring over the land from an impact. */
+  pulse(x: number, z: number, strength: number) {
+    if (this.reduceFx) strength *= 0.35;
+    U.uPulse.value.x = x; U.uPulse.value.y = z;
+    this.pulseR = 0;
+    this.pulseOn = strength;
+  }
+
+  render(dt: number, clock: number) {
+    this.time += dt;
+    U.uTime.value = this.time;
+    const fx = this.reduceFx ? 0 : 1;
+    U.uTrip.value = fx * (0.45 + this.trip * 1.4);
+    this.final.uniforms.uTime.value = this.time; // ShaderPass clones its uniforms
+    this.final.uniforms.uTripFx.value = fx * this.trip;
+    const s = this.field?.planet.scale ?? 1;
+    this.pulseR += dt * 34 * s;
+    this.pulseOn *= Math.exp(-dt * 0.75);
+    U.uPulse.value.z = this.pulseR;
+    U.uPulse.value.w = this.pulseOn < 0.01 ? 0 : this.pulseOn;
+    for (const r of [this.trail, this.preview]) r.mat.uniforms.uTime.value = this.time;
+
+    if (this.showMap) {
+      this.map.update(dt, this.time);
+      this.renderPass.scene = this.map.scene;
+      this.renderPass.camera = this.map.camera;
+      this.final.uniforms.uExposure.value = 1;
+    } else {
+      this.renderPass.scene = this.scene;
+      this.renderPass.camera = this.camera;
+      this.final.uniforms.uExposure.value = this.look.exposure;
+      if (this.liquid) { this.liquid.position.set(this.camera.position.x, U.uLiquid.value, this.camera.position.z); }
+      this.props?.update(dt, clock, this.time);
+      this.ship.update(dt, this.time);
+      this.host?.idle(this.time);
+      const d = this.camera.position.distanceTo(this.ballPos);
+      const r = Math.max(0.034, Math.min(1.2, d * 0.0029));
+      this.ball.scale.setScalar(r);
+      this.ball.position.copy(this.ballPos);
+      this.ball.position.y += r - 0.0213;
+      if (this.pinTop) this.pinTop.children[3].visible = d > 9 || this.camera.position.distanceTo(this.pinTop.position) > 14;
+      const span = this.closeUp ? 30 + 12 * s : 42 + 34 * s;
+      const c = this.sun.shadow.camera;
+      if (c.right !== span) { c.left = -span; c.right = span; c.top = span; c.bottom = -span; c.near = 1; c.far = 900; c.updateProjectionMatrix(); }
+      // Snap to whole texels so shadows do not shimmer as the focus moves.
+      const t = (span * 2) / this.sun.shadow.mapSize.x * 8;
+      this.sun.target.position.set(Math.round(this.focus.x / t) * t, Math.round(this.focus.y / t) * t, Math.round(this.focus.z / t) * t);
+      this.sun.position.copy(this.sun.target.position).addScaledVector(U.uSunDir.value, 420);
+    }
+    this.composer.render(dt);
+  }
+}

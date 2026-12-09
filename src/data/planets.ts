@@ -1,0 +1,51 @@
+import type { PlanetDef } from '../sim/types';
+
+export const PLANETS: PlanetDef[] = [
+  {
+    id: 'vitrine',
+    name: 'Vitrine',
+    tagline: 'A glass desert kept exactly as it was found',
+    blurb: 'Thin air and almost no weight. The ball leaves and takes its time coming back. Curve barely holds here, so distance and landing angle do the work.',
+    gravity: 4,
+    density: 0.32,
+    driverCarry: 400,
+    scale: 1.7,
+    liquidName: 'Still glass',
+    liquidLevel: -6,
+    terrain: { kind: 'dunes', wildAmp: 26, wildFreq: 0.0075, gentleAmp: 2.2, gentleFreq: 0.009 },
+    surfaces: {
+      tee: { label: 'Tee', e: 0.24, mu: 0.35, roll: 0.3, grip: 0.25, speed: 1, spin: 1, err: 0.9 },
+      fairway: { label: 'Fairway', e: 0.2, mu: 0.42, roll: 0.5, grip: 0.3, speed: 1, spin: 1, err: 1 },
+      rough: { label: 'Salt crust', e: 0.14, mu: 0.45, roll: 0.95, grip: 0.45, speed: 0.93, spin: 0.6, err: 1.2 },
+      wild: { label: 'Dune', e: 0.1, mu: 0.5, roll: 1.3, grip: 0.55, speed: 0.84, spin: 0.45, err: 1.4 },
+      green: { label: 'Green', e: 0.12, mu: 0.58, roll: 0.115, grip: 0.55, speed: 1, spin: 1, err: 1 },
+      sand: { label: 'Shatter', e: 0.05, mu: 0.6, roll: 1.3, grip: 0.7, speed: 0.72, spin: 0.4, err: 1.5 },
+      mirror: { label: 'Mirror', e: 0.48, mu: 0.14, roll: 0.11, grip: 0.03, speed: 1, spin: 1.1, err: 1.2 },
+      liquid: { label: 'Still glass', e: 0, mu: 0, roll: 1, grip: 0, speed: 1, spin: 1, err: 1 },
+    },
+  },
+  {
+    id: 'undertow',
+    name: 'Undertow',
+    tagline: 'A drowned suburb under heavy air',
+    blurb: 'Three times the pull and air you can lean on. Shots are short and everything you put on the ball matters: spin grabs, curve bends hard, wind shoves.',
+    gravity: 13,
+    density: 1.9,
+    driverCarry: 185,
+    scale: 0.85,
+    liquidName: 'Black water',
+    liquidLevel: 0,
+    terrain: { kind: 'fen', wildAmp: 5.2, wildFreq: 0.016, gentleAmp: 0.55, gentleFreq: 0.022 },
+    surfaces: {
+      tee: { label: 'Tee', e: 0.3, mu: 0.45, roll: 0.18, grip: 0.18, speed: 1, spin: 1, err: 0.9 },
+      fairway: { label: 'Fairway', e: 0.24, mu: 0.5, roll: 0.3, grip: 0.24, speed: 1, spin: 1, err: 1 },
+      rough: { label: 'Sedge', e: 0.16, mu: 0.5, roll: 0.72, grip: 0.38, speed: 0.9, spin: 0.55, err: 1.25 },
+      wild: { label: 'Mire', e: 0.07, mu: 0.6, roll: 1.2, grip: 0.55, speed: 0.8, spin: 0.4, err: 1.45 },
+      green: { label: 'Green', e: 0.15, mu: 0.62, roll: 0.07, grip: 0.45, speed: 1, spin: 1, err: 1 },
+      sand: { label: 'Silt', e: 0.04, mu: 0.6, roll: 1.4, grip: 0.72, speed: 0.7, spin: 0.4, err: 1.5 },
+      mirror: { label: 'Tile', e: 0.72, mu: 0.1, roll: 0.05, grip: 0.03, speed: 1, spin: 1, err: 1.2 },
+      liquid: { label: 'Black water', e: 0, mu: 0, roll: 1, grip: 0, speed: 1, spin: 1, err: 1 },
+    },
+  },
+];
+export const planet = (id: string) => PLANETS.find((p) => p.id === id)!;

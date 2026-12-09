@@ -4,7 +4,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import type { Field } from '../sim/field';
-import type { GolferDef, HostDef } from '../sim/types';
+import type { BossDef, GolferDef, HostDef } from '../sim/types';
+import { BossView } from './boss';
 import { applyLook, glow, LOOKS, makeLiquid, makeSky, NOISE_GLSL, std, U, type Look } from './atmo';
 import { Figure } from './figure';
 import { Props } from './props';
@@ -74,6 +75,10 @@ export class World {
   readonly preview = new Ribbon(700, '#7dffc0', 1.7, true);
   golfer: Figure | null = null;
   host: Figure | null = null;
+  boss: BossView | null = null;
+  /** Hole clock the boss cores are drawn on, and the gun hits each core can still take. Set by the game. */
+  coreClock = 0;
+  bossHp: number[] = [];
   terrain: Terrain | null = null;
   look: Look = LOOKS.gallery;
   reduceFx = false;
@@ -154,11 +159,12 @@ export class World {
   set warp(v: number) { this.final.uniforms.uWarp.value = v; }
   set fade(v: number) { this.final.uniforms.uFade.value = v; }
 
-  async loadHole(field: Field, courseId: string, golfer: GolferDef, host: HostDef) {
+  /** lookId is a key into LOOKS: the course's, or a boss hole's own. */
+  async loadHole(field: Field, lookId: string, golfer: GolferDef, host: HostDef, boss?: BossDef) {
     const slice = new Slicer(), Q = QUALITY[this.q];
     this.unload();
     this.field = field;
-    this.look = LOOKS[courseId];
+    this.look = LOOKS[lookId];
     applyLook(this.look);
     U.uLiquid.value = field.liquid;
     this.final.uniforms.uExposure.value = this.look.exposure;
@@ -179,6 +185,7 @@ export class World {
     this.liquid = makeLiquid(this.look);
     this.hole.add(this.liquid);
     this.buildPin(field);
+    if (boss) { this.boss = new BossView(field, boss); this.hole.add(this.boss.group); }
 
     this.golfer = new Figure({ head: golfer.head, suit: golfer.suit, accent: golfer.accent });
     this.host = new Figure({ head: host.head, suit: host.coat, accent: host.accent, coat: true, height: 2.05 });
@@ -195,6 +202,8 @@ export class World {
   }
 
   private unload() {
+    this.boss?.dispose();
+    this.boss = null;
     this.terrain?.dispose();
     this.props?.dispose();
     this.golfer?.dispose();
@@ -232,6 +241,9 @@ export class World {
     this.pinTop = g;
     this.hole.add(g);
   }
+
+  /** A boss hole changed phase: its wells and vents are different now. */
+  rebuildHazards() { this.props?.rebuildHazards(); }
 
   /** Height of the visible ground. */
   ground(x: number, z: number): number { return this.terrain ? this.terrain.meshHeight(x, z) : 0; }
@@ -287,6 +299,7 @@ export class World {
       this.final.uniforms.uExposure.value = this.look.exposure;
       if (this.liquid) { this.liquid.position.set(this.camera.position.x, U.uLiquid.value, this.camera.position.z); }
       this.props?.update(dt, clock, this.time);
+      this.boss?.update(dt, this.coreClock, this.time, this.bossHp);
       this.ship.update(dt, this.time);
       this.host?.idle(this.time);
       const d = this.camera.position.distanceTo(this.ballPos);

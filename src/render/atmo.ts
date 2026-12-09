@@ -61,6 +61,15 @@ export const LOOKS: Record<string, Look> = {
     ...UNDERTOW, wild: ['#20262c', '#121422'], sun: [110, 34], sunCol: '#a9c9e8', sunPower: 1.7, zenith: '#0b0a1e', mid: '#2a2f58', horizon: '#4d8a86',
     fog: [0.0046, 0, 0.04, 0.98], door: 0, moon: [-38, 30, 0.1], moonCol: '#bcd6dd', aurora: 1, ambient: 1.35, exposure: 1.4, lamp: '#7df0d8', tone: 46.2,
   } as Look,
+  // Boss holes: the same worlds, later in the day and less willing.
+  appraiser: {
+    ...VITRINE, wild: ['#e4dcd8', '#8f8aa6'], fair: ['#76a091', '#628d7f'], sun: [12, 6], sunCol: '#ffc9b0', sunPower: 2.6, zenith: '#06071a', mid: '#3d3466', horizon: '#c88f96',
+    fog: [0.0009, -6, 0.016, 0.97], door: 1, moon: [-20, 34, 0.32], moonCol: '#b7c2e6', aurora: 0, ambient: 0.65, exposure: 1.05, glow: '#cfe8ff', tone: 43.6,
+  } as Look,
+  lowvoice: {
+    ...UNDERTOW, wild: ['#1d2722', '#10171a'], sun: [-150, 5], sunCol: '#ffb98a', sunPower: 1.2, zenith: '#04080f', mid: '#1b2534', horizon: '#4d3f45',
+    fog: [0.0055, 0, 0.05, 0.985], door: 0, moon: [20, 9, 0.16], moonCol: '#ffcf9c', aurora: 0.4, ambient: 1.4, exposure: 1.6, lamp: '#ffb35c', tone: 36.7,
+  } as Look,
 };
 
 const dir = (az: number, el: number) => {

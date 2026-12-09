@@ -1,5 +1,5 @@
 import { planet } from '../data/planets';
-import type { CourseDef, HoleDef, PropDef } from '../sim/types';
+import type { BossDef, CourseDef, HoleDef, PropDef } from '../sim/types';
 import { save } from '../store';
 
 /**
@@ -97,6 +97,7 @@ function holeMap(h: HoleDef): string {
     ...(h.props ?? []).map((p) => prop(p, u)),
     ...(h.wells ?? []).map((w) => `<circle class="reach" cx="${w.at[0]}" cy="${-w.at[1]}" r="${w.reach}"/><circle class="${w.strength > 0 ? 'pull' : 'push'}" cx="${w.at[0]}" cy="${-w.at[1]}" r="${Math.max(w.r, u * 2.4)}"/>`),
     ...(h.vents ?? []).map((v) => [1, 0.62, 0.28].map((k) => `<circle class="vent" cx="${v.at[0]}" cy="${-v.at[1]}" r="${f1(v.r * k)}"/>`).join('')),
+    ...(h.boss ? [`<circle class="shield" cx="${f1(g.x)}" cy="${f1(g.z)}" r="${h.boss.shield}"/>`, ...h.boss.cores.map((c) => `<circle class="reach" cx="${c.at[0]}" cy="${-c.at[1]}" r="${c.orbit}"/><circle class="core" cx="${f1(c.at[0] + c.orbit)}" cy="${-c.at[1]}" r="${c.r}"/>`)] : []),
     `<rect class="t" x="${f1(-u * 1.8)}" y="${f1(-u * 1.1)}" width="${f1(u * 3.6)}" height="${f1(u * 2.2)}" rx="${f1(u * 0.4)}"/>`,
     `<path class="pin" d="M${f1(pin.x)} ${f1(pin.z)}v${f1(-u * 7)}"/><path class="flag" d="M${f1(pin.x)} ${f1(pin.z - u * 7)}l${f1(u * 4)} ${f1(u * 1.4)}l${f1(-u * 4)} ${f1(u * 1.4)}z"/>`,
   ];
@@ -168,6 +169,24 @@ export function scorecard(c: CourseDef): string {
       <p class="legend">${fl.legend.map(([cls, l]) => `<span>${swatch(cls)}${l}</span>`).join('')}<span>${swatch('k')}Every 100 m to the green</span></p>
       <p><strong>Local rule.</strong> ${c.twistDetail}</p>
       <p class="sign"><span>${best ? `Best round ${best.score}${best.beat ? ', host beaten' : ''}` : 'Marker'}</span><span>Attested <em>${c.host.name}</em></span></p>
+    </footer>
+  </aside>`;
+}
+
+/** The boss's file on the golfer screen: one hole, its cores, and the rule that matters. */
+export function bossCard(b: BossDef): string {
+  const h = b.hole, yd = save.settings.units === 'yd', k = yd ? 1.09361 : 1, best = save.boss[b.planet];
+  return `<aside class="scorecard sc-boss sc-${b.id}" aria-label="${b.name}">
+    <header>
+      <div><span class="kicker">${planet(b.planet).name} · Boss battle</span><h3>${b.name}</h3></div>
+    </header>
+    <div class="maps one"><figure>${holeMap(h)}
+      <figcaption><strong>${b.title}</strong><span>Par ${h.par} · ${Math.round(holeLength(h) * k)} ${yd ? 'yd' : 'm'} · 3 ${b.core[1]}</span></figcaption>
+    </figure></div>
+    <footer>
+      <p>${b.blurb}</p>
+      <p><strong>Rule.</strong> The green is sealed until all three ${b.core[1]} break. A ball breaks a ${b.core[0]} outright. Your ship’s gun cracks one, once per stroke; three cracks break it. Hole out to win. At par + 5 the boss keeps the green.</p>
+      <p class="sign"><span>${best?.score ? `Best ${best.score}` : 'Not yet beaten'}</span><span>Attested <em>${b.name}</em></span></p>
     </footer>
   </aside>`;
 }

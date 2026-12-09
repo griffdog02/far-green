@@ -13,6 +13,8 @@ export class Props {
   private lungs: THREE.Object3D[] = [];
   private halos: THREE.Mesh[] = [];
   private vents: { pts: THREE.Points; mat: THREE.ShaderMaterial; i: number }[] = [];
+  /** Wells and vents, which a boss hole swaps as it changes phase. */
+  private hazards = new THREE.Group();
 
   constructor(private field: Field, private look: Look, private density: number) {}
 
@@ -109,6 +111,7 @@ export class Props {
     }
     terrainUniforms.uLamps.value.forEach((v, i) => { if (lamps[i]) v.copy(lamps[i]); else v.set(0, -999, 0, 0); });
     this.stalks();
+    this.group.add(this.hazards);
     this.wells();
     this.buildVents();
     await this.scatter(terrain, slice);
@@ -175,14 +178,14 @@ export class Props {
         fragmentShader: 'varying vec3 vN,vV,vP; uniform float uTime; uniform vec3 uCol; void main(){ float f=pow(clamp(1.-abs(dot(normalize(vN),normalize(vV))),0.,1.),3.5); float l=smoothstep(.94,1.,sin(vP.y*70.)); gl_FragColor=vec4(uCol*(f*.16+l*f*.35),1.); }',
       }));
       halo.position.copy(core.position);
-      this.group.add(core, halo);
+      this.hazards.add(core, halo);
       for (let k = 0; k < 3; k++) {
         const ring = new THREE.Mesh(new THREE.TorusGeometry(1, 0.004, 6, 120), glow(pull ? '#8f9dff' : '#ffe9c9', 1.6, { transparent: true, opacity: 0.6 }));
         ring.position.copy(core.position);
         ring.userData = { r: w.r, reach: w.reach * 0.55, k, pull };
         ring.rotation.set(Math.PI / 2 + 0.25 * k, 0.2 * k, 0);
         this.halos.push(ring);
-        this.group.add(ring);
+        this.hazards.add(ring);
       }
     }
   }
@@ -205,9 +208,18 @@ export class Props {
       const pts = new THREE.Points(g, mat);
       pts.position.set(v.x, v.base, v.z);
       pts.frustumCulled = false;
-      this.group.add(pts);
+      this.hazards.add(pts);
       this.vents.push({ pts, mat, i });
     });
+  }
+
+  /** Rebuilds the wells and vents from the field, after a boss phase change. */
+  rebuildHazards() {
+    this.hazards.traverse((o) => { if (o instanceof THREE.Mesh || o instanceof THREE.Points) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });
+    this.hazards.clear();
+    this.halos = []; this.vents = [];
+    this.wells();
+    this.buildVents();
   }
 
   /** Instanced ground cover: glass shards on Vitrine, reeds on Undertow. */

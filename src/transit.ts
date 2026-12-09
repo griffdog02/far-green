@@ -418,3 +418,91 @@ export class Race {
     disposeAll(this.group);
   }
 }
+
+export type GunEvent = { kind: 'fire' | 'enemyFire' | 'stunned' } | { kind: 'core'; core: number };
+export interface GunTarget { i: number; p: V3; r: number }
+
+/**
+ * The ship's gun on a boss hole, used while flying between strokes. Bolts that reach a core are reported; whether they
+ * count is for the rules to decide. The nearest core fires back.
+ */
+export class Gunnery {
+  readonly group = new THREE.Group();
+  stunned = 0;
+  private bolts: Bolt[] = [];
+  private reload = 0;
+  private enemy = 2.5;
+  private geo = new THREE.BoxGeometry(0.2, 0.2, 3.6);
+  private mine: THREE.Material;
+  private theirs: THREE.Material;
+  private R = rng(4242);
+
+  constructor(private scale: number, private top: number, color: string, private surface: Surface) {
+    this.mine = glow('#ffffff', 4);
+    this.theirs = glow(color, 5);
+  }
+
+  /** Fires along the nose, turning to a core that is roughly ahead. */
+  fire(ship: Ship, targets: GunTarget[]): boolean {
+    if (this.reload > 0 || this.stunned > 0) return false;
+    this.reload = 0.4;
+    const f = V(-Math.sin(ship.yaw), 0, -Math.cos(ship.yaw));
+    const from = ship.root.position.clone().addScaledVector(f, 3).add(V(0, 0.3, 0));
+    let best: V3 | null = null, bd = 260 * this.scale;
+    for (const t of targets) {
+      const to = t.p.clone().sub(from), d = to.length();
+      if (d < bd && to.clone().setY(0).normalize().dot(f) > 0.88) { bd = d; best = to.normalize(); }
+    }
+    this.shoot(from, best ?? f, true, ship.vel);
+    return true;
+  }
+
+  private shoot(from: V3, dir: V3, mine: boolean, carry: V3) {
+    const m = new THREE.Mesh(this.geo, mine ? this.mine : this.theirs);
+    m.position.copy(from);
+    m.lookAt(from.clone().add(dir));
+    this.group.add(m);
+    this.bolts.push({ mesh: m, p: from.clone(), v: dir.clone().multiplyScalar(this.top * (mine ? 3.4 : 1.4)).add(carry), life: mine ? 1.6 : 3.5, mine });
+  }
+
+  update(dt: number, ship: Ship, targets: GunTarget[]): GunEvent[] {
+    const ev: GunEvent[] = [], me = ship.root.position;
+    this.reload -= dt;
+    this.enemy -= dt;
+    this.stunned = Math.max(0, this.stunned - dt);
+    // The nearest core in range answers.
+    if (this.enemy <= 0 && targets.length) {
+      const t = targets.reduce((a, b) => (a.p.distanceTo(me) < b.p.distanceTo(me) ? a : b));
+      const d = t.p.distanceTo(me);
+      if (d < 150 * this.scale && d > 6) {
+        const lead = me.clone().addScaledVector(ship.vel, d / (this.top * 1.4)).add(V((this.R() - 0.5) * 4, (this.R() - 0.5) * 2, (this.R() - 0.5) * 4));
+        const from = t.p.clone().addScaledVector(lead.clone().sub(t.p).normalize(), t.r + 1);
+        this.shoot(from, lead.sub(from).normalize(), false, V());
+        ev.push({ kind: 'enemyFire' });
+        this.enemy = 2.2 + this.R() * 1.6;
+      } else this.enemy = 0.5;
+    }
+    for (const b of this.bolts) {
+      b.life -= dt;
+      b.p.addScaledVector(b.v, dt);
+      b.mesh.position.copy(b.p);
+      if (b.life <= 0) continue;
+      if (b.p.y < this.surface(b.p.x, b.p.z)) { b.life = 0; continue; }
+      if (b.mine) {
+        const hit = targets.find((t) => t.p.distanceTo(b.p) < t.r + 1);
+        if (hit) { b.life = 0; ev.push({ kind: 'core', core: hit.i }); }
+      } else if (b.p.distanceTo(me) < 3) {
+        b.life = 0; this.stunned = 1.2; ship.vel.multiplyScalar(0.4); ev.push({ kind: 'stunned' });
+      }
+    }
+    this.bolts = this.bolts.filter((b) => { if (b.life > 0) return true; b.mesh.removeFromParent(); return false; });
+    return ev;
+  }
+
+  dispose() {
+    for (const b of this.bolts) b.mesh.removeFromParent();
+    this.bolts = [];
+    this.geo.dispose(); this.mine.dispose(); this.theirs.dispose();
+    this.group.removeFromParent();
+  }
+}

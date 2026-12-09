@@ -218,7 +218,7 @@ input[type=range] { width: 210px; accent-color: var(--ink); }
 #ring b { border-color: var(--green); }
 #ring.near i { border-color: var(--green); border-width: 4px; }
 
-#hud[data-mode=none] > *, #hud[data-mode=watch] > :not(.hole, .pin), #hud[data-mode=fly] > :not(.hole, .pin), #hud[data-mode=swing] > .acts { opacity: 0; visibility: hidden; }
+#hud[data-mode=none] > *, #hud[data-mode=watch] > :not(.hole, .pin, #bossbar), #hud[data-mode=fly] > :not(.hole, .pin, #bossbar), #hud[data-mode=swing] > .acts { opacity: 0; visibility: hidden; }
 #hud[data-mode=swing] .bag, #hud[data-mode=swing] #padwrap { opacity: .55; pointer-events: none; }
 #hud[data-mode=race] > :not(#race) { opacity: 0; visibility: hidden; }
 #hud:not([data-mode=race]) #race { display: none; }
@@ -255,3 +255,27 @@ input[type=range] { width: 210px; accent-color: var(--ink); }
 }
 @media (max-height: 700px) { .side .back { margin-bottom: 0; } .side h2 { margin-top: 16px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* Boss battles. */
+.sc-boss { --paper: #0d0f15; --ink: #e9edf2; --dim2: #9aa1ab; --rule: rgba(233, 237, 242, .18); --accent: #cfe8ff; --tint: rgba(207, 232, 255, .1);
+  --rough: #161a22; --fair: #2c3a3c; --green: #4a8f78; --sand: #6c6a62; --water: #07090e; --mirror: #8fa3b4;
+  box-shadow: inset 0 0 0 1px var(--accent), 0 24px 70px rgba(0, 0, 0, .7); }
+.sc-lowvoice { --accent: #ffb35c; --tint: rgba(255, 179, 92, .1); --water: #0f3a4a; --fair: #2b4a42; }
+.sc-boss h3 { font-size: 32px; font-stretch: 78%; letter-spacing: -.01em; }
+.scorecard .maps.one { grid-template-columns: 1fr; }
+.scorecard .maps.one figure > svg { max-height: 46vh; }
+.scorecard svg .core { fill: var(--accent); } .scorecard svg .shield { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 2 2; vector-effect: non-scaling-stroke; }
+.courses .boss button { border: 1px solid rgba(207, 232, 255, .35); }
+.courses .boss .twist { color: var(--warn); }
+#bossbar { top: 104px; left: 20px; padding: 10px 16px; display: grid; gap: 6px; min-width: 210px; }
+#bossbar[hidden] { display: none; }
+#bossbar strong { font-size: 15px; font-weight: 600; }
+#b-cores { display: flex; gap: 12px; }
+#b-cores span { display: flex; gap: 3px; }
+#b-cores i { width: 14px; height: 6px; background: var(--ink); }
+#b-cores i.off { background: rgba(238, 240, 234, .15); }
+#b-cores span.gone i { background: var(--warn); opacity: .35; }
+#b-note { font-size: 13px; color: var(--dim); }
+.card .boss-col { border-left: 1px solid var(--line); }
+.lower .boss-offer { margin: -6px 0 16px; color: var(--dim); }
+.lower .row-btns { display: flex; gap: 10px; }

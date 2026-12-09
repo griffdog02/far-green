@@ -1,16 +1,16 @@
-import { COURSES } from '../data/courses';
+import { bossFor, COURSES } from '../data/courses';
 import { GOLFERS } from '../data/golfers';
 import { PLANETS, planet } from '../data/planets';
 import type { Round } from '../sim/round';
 import { toPar } from '../sim/round';
 import type { ShotTypeId } from '../sim/shots';
 import { shotType } from '../sim/shots';
-import { scorecard } from './scorecard';
+import { bossCard, scorecard } from './scorecard';
 import type { CourseDef } from '../sim/types';
 import { dist, persist, save, type Settings } from '../store';
 
 /** Shown on the title screen, so it is easy to tell which build is live. Keep in step with package.json. */
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const $ = <T extends HTMLElement>(s: string) => document.querySelector(s) as T;
 const total = (a: number[]) => a.reduce((x, y) => x + y, 0);
 const coursePar = (c: CourseDef) => total(c.holes.map((h) => h.par));
@@ -28,7 +28,7 @@ export interface HudState {
 
 export interface Actions {
   planet(id: string): void; golferView(id: string, x: number): void; home(): void;
-  start(course: string, golfer: string): void;
+  start(course: string, golfer: string, boss: boolean): void; faceBoss(): void;
   club(step: number): void; type(id: ShotTypeId): void; strike(spin: number, shape: number): void; address(): void; survey(): void; board(): void; glimpse(): void; mulligan(): void;
   resume(): void; quit(): void; next(): void; settings(): void; sound(): void;
 }
@@ -52,7 +52,7 @@ const CONTROLS: [string, [string, string][]][] = [
   ['Aim', [['Drag', 'Move the target: sideways to aim, up and down for distance. In survey, drag it anywhere'], ['← →', 'Turn your aim. Hold Shift for fine steps'], ['↑ ↓', 'Tilt the camera'], ['Wheel, Q E', 'Change club, or putt length'], ['Ctrl + wheel', 'Zoom. In survey, the wheel alone zooms'], ['Tab, 1–8', 'Change shot type'], ['W S', 'Topspin or backspin'], ['A D', 'Draw and hook, or fade and slice'], ['Z X', 'Target distance, within the club’s range. The meter marks the power it needs'], ['R', 'Centre the strike'], ['V', 'Survey the landing area, then the pin'], ['G', 'Glimpse: see where a perfect strike comes to rest. One per hole, more from signal and races'], ['M', 'Mulligan, if allowed in Settings'], ['Space', 'Address the ball']]],
   ['Mouse swing', [['Hold left button', 'Start the swing'], ['Pull down', 'Backswing. Further is more power'], ['Push up', 'Swing through the line, quick and straight'], ['Release early', 'Back off without hitting']]],
   ['Hold and release', [['Hold Space or left button', 'Charge power'], ['Release', 'Set power'], ['Press again', 'Strike as the ring meets the ball']]],
-  ['Ship', [['W S', 'Thrust and brake'], ['A D', 'Turn'], ['Space, C', 'Climb and descend'], ['Shift', 'Boost'], ['E', 'Step out at your ball'], ['T', 'Go straight to your ball, or skip a race'], ['B', 'Board the ship while aiming'], ['Fly through motes', 'Six signal motes charge a Glimpse'], ['F, left button', 'Fire, in a race']]],
+  ['Ship', [['W S', 'Thrust and brake'], ['A D', 'Turn'], ['Space, C', 'Climb and descend'], ['Shift', 'Boost'], ['E', 'Step out at your ball'], ['T', 'Go straight to your ball, or skip a race'], ['B', 'Board the ship while aiming'], ['Fly through motes', 'Six signal motes charge a Glimpse'], ['F, left button', 'Fire, in a race or at a boss. On a boss hole the gun cracks each core once per stroke']]],
   ['Any time', [['Hold F', 'Speed up the ball in flight'], ['Drag, wheel', 'Turn and zoom the camera while the ball flies'], ['Esc', 'Back, or pause']]],
 ];
 
@@ -61,7 +61,7 @@ export class UI {
   private padDrag = false;
   private lineTimer = 0;
   private toastTimer = 0;
-  private pick = { course: 'gallery', golfer: save.golfer, planet: 'vitrine' };
+  private pick = { course: 'gallery', golfer: save.golfer, planet: 'vitrine', boss: false };
 
   constructor(private act: Actions) {
     $('#ui').addEventListener('click', (e) => {
@@ -94,9 +94,11 @@ export class UI {
     switch (what) {
       case 'planets': this.planets(v || this.pick.planet); break;
       case 'title': this.title(); this.act.home(); break;
-      case 'course': this.pick.course = v; this.golfers(); break;
+      case 'course': this.pick.course = v; this.pick.boss = false; this.golfers(); break;
+      case 'boss-pick': this.pick.course = save.boss[v]?.via ?? COURSES.find((c) => c.planet === v)!.id; this.pick.boss = true; this.golfers(); break;
+      case 'boss': this.act.faceBoss(); break;
       case 'golfer': this.pick.golfer = v; this.golfers(); break;
-      case 'launch': save.golfer = this.pick.golfer; persist(); this.act.start(this.pick.course, this.pick.golfer); break;
+      case 'launch': save.golfer = this.pick.golfer; persist(); this.act.start(this.pick.course, this.pick.golfer, this.pick.boss); break;
       case 'settings': this.settings(); break;
       case 'controls': this.controls(); break;
       case 'close': this.closeModal(); break;
@@ -138,7 +140,7 @@ export class UI {
     this.show(`
       <div class="title">
         <h1>FAR<br>GREEN</h1>
-        <p>Two planets. Four courses. Someone has been keeping the grass cut.</p>
+        <p>Two planets. Four courses. Two things waiting at the end of them. Someone has been keeping the grass cut.</p>
         <nav>
           <button class="main go" data-do="planets">Play</button>
           <button data-do="controls">Controls</button>
@@ -171,7 +173,14 @@ export class UI {
             <span class="detail">${c.twistDetail}</span>
             <span class="meta">3 holes, par ${coursePar(c)}. ${c.host.name} holds ${hostScore(c)}.${b ? ` Your best is ${b.score}${b.beat ? ', host beaten' : ''}.` : ''}</span>
           </button></li>`;
-        }).join('')}</ul>
+        }).join('')}${save.boss[id]?.open ? (() => {
+          const b = bossFor(id), s = save.boss[id];
+          return `<li class="boss"><button data-do="boss-pick" data-v="${id}">
+            <strong>${b.name}</strong><span class="twist">Boss battle</span>
+            <span class="detail">${b.title}. Break three ${b.core[1]} to unseal the green.</span>
+            <span class="meta">1 hole, par ${b.hole.par}.${s.score ? ` Your best is ${s.score}.` : ' Not yet beaten.'}</span>
+          </button></li>`;
+        })() : ''}</ul>
       </div>
       <button class="travel" data-do="planets" data-v="${other.id}">Set course for ${other.name}</button>`, 'planet-screen');
   }
@@ -188,8 +197,8 @@ export class UI {
         <p>${g.bio}</p>
         <dl class="stats">${bar('Power', g.stats.power)}${bar('Control', g.stats.control)}${bar('Spin', g.stats.spin)}${bar('Touch', g.stats.touch)}</dl>
         <p class="trait"><strong>${g.trait}</strong> ${g.traitDetail}</p>
-        <button class="main go" data-do="launch">Fly to ${c.name}</button>
-        ${scorecard(c)}
+        <button class="main go" data-do="launch">${this.pick.boss ? `Face ${bossFor(c.planet).name}` : `Fly to ${c.name}`}</button>
+        ${this.pick.boss ? bossCard(bossFor(c.planet)) : scorecard(c)}
       </div>`, 'golfer-screen');
     this.frameGolfer();
   }
@@ -231,25 +240,49 @@ export class UI {
       <button data-do="settings">Settings</button><button data-do="quit">Abandon round</button></nav></div>`, 'pause-screen');
   }
 
+  /** The course's holes and their total, then the boss in a column of its own when it is part of the round. */
   private card(r: Round): string {
-    const c = r.course, me = r.players[0], n = me.card.length;
-    const cell = (v: number | undefined, par: number) => v === undefined ? '<td class="none">–</td>' : `<td class="${v < par ? 'under' : v > par ? 'over' : ''}">${v}</td>`;
-    const sum = (a: number[]) => `<td class="sum">${total(a)}</td>`;
-    return `<table class="card"><thead><tr><th scope="col">Hole</th>${c.holes.map((_, i) => `<th scope="col">${i + 1}</th>`).join('')}<th scope="col">Total</th></tr></thead><tbody>
-      <tr><th scope="row">Par</th>${c.holes.map((h) => `<td>${h.par}</td>`).join('')}${sum(c.holes.map((h) => h.par))}</tr>
-      <tr class="me"><th scope="row">${me.golfer.name}</th>${c.holes.map((h, i) => cell(me.card[i], h.par)).join('')}${sum(me.card)}</tr>
-      <tr><th scope="row">${c.host.name}</th>${c.holes.map((h, i) => cell(i < n ? h.rival : undefined, h.par)).join('')}${sum(c.holes.slice(0, n).map((h) => h.rival))}</tr></tbody></table>`;
+    const me = r.players[0], n = me.card.length;
+    const idx = r.holes.map((h, i) => ({ h, i })), holes = idx.filter((x) => !x.h.boss), boss = idx.find((x) => x.h.boss);
+    const cell = (v: number | undefined, par: number, cls = '') => v === undefined ? `<td class="none ${cls}">–</td>` : `<td class="${v < par ? 'under' : v > par ? 'over' : ''} ${cls}">${v}</td>`;
+    const sum = (a: number[]) => holes.length ? `<td class="sum">${total(a)}</td>` : '';
+    const bcol = (f: (x: { h: typeof r.holes[0]; i: number }) => string) => boss ? f(boss) : '';
+    return `<table class="card"><thead><tr><th scope="col">Hole</th>${holes.map(({ i }) => `<th scope="col">${i + 1}</th>`).join('')}${holes.length ? '<th scope="col">Total</th>' : ''}${bcol(() => '<th scope="col" class="boss-col">Boss</th>')}</tr></thead><tbody>
+      <tr><th scope="row">Par</th>${holes.map(({ h }) => `<td>${h.par}</td>`).join('')}${sum(holes.map(({ h }) => h.par))}${bcol(({ h }) => `<td class="boss-col">${h.par}</td>`)}</tr>
+      <tr class="me"><th scope="row">${me.golfer.name}</th>${holes.map(({ h, i }) => cell(me.card[i], h.par)).join('')}${sum(holes.map(({ i }) => me.card[i] ?? 0))}${bcol(({ h, i }) => cell(me.card[i], h.par, 'boss-col'))}</tr>
+      ${holes.length ? `<tr><th scope="row">${r.course.host.name}</th>${holes.map(({ h, i }) => cell(i < n ? h.rival : undefined, h.par)).join('')}${sum(holes.filter(({ i }) => i < n).map(({ h }) => h.rival))}${bcol(() => '<td class="none boss-col">–</td>')}</tr>` : ''}</tbody></table>`;
   }
 
   holeDone(r: Round, headline: string, line: string) {
     this.show(`<div class="lower"><h2>${headline}</h2><p class="quote">${line}</p>${this.card(r)}
-      <button class="main go" data-do="next">${r.roundDone ? 'Finish round' : `Fly to hole ${r.hole + 2}`}</button></div>`, 'hole-screen');
+      <button class="main go" data-do="next">${r.roundDone ? (r.def.boss ? 'Leave the field' : 'Finish round') : `Fly to hole ${r.hole + 2}`}</button></div>`, 'hole-screen');
   }
 
+  /** End of the course's holes. The planet's boss is offered as an optional fourth. */
   summary(r: Round, verdict: string, line: string, record: boolean) {
-    const me = total(r.players[0].card);
+    const me = total(r.players[0].card), b = bossFor(r.planet.id);
     this.show(`<div class="lower"><h2>${verdict}</h2><p class="lead">${me} strokes, ${toPar(me - coursePar(r.course))} to par${record ? '. New personal best' : ''}</p><p class="quote">${line}</p>${this.card(r)}
+      <p class="boss-offer">Something is waiting over the last green. ${b.name}: one hole, par ${b.hole.par}, scored on its own.</p>
+      <nav class="row-btns"><button class="main go" data-do="boss">Face ${b.name}</button><button data-do="quit">Return to orbit</button></nav></div>`, 'hole-screen');
+  }
+
+  /** End of a boss battle. */
+  bossSummary(r: Round, verdict: string, line: string, record: boolean) {
+    const b = r.def, me = r.players[0].card[r.hole];
+    this.show(`<div class="lower"><h2>${verdict}</h2><p class="lead">${me} strokes on a par ${b.par}, ${toPar(me - b.par)}${record ? '. New best against it' : ''}</p><p class="quote">${line}</p>${this.card(r)}
       <button class="main go" data-do="quit">Return to orbit</button></div>`, 'hole-screen');
+  }
+
+  /** The boss's cores: gun hits left on each, as pips. null hides the bar. */
+  bossBar(name: string | null, hp: number[] = [], max = 3, note = '') {
+    const el = $('#bossbar');
+    el.hidden = name === null;
+    if (name === null) return;
+    $('#b-name').textContent = name;
+    const html = hp.map((h) => `<span class="${h <= 0 ? 'gone' : ''}">${Array.from({ length: max }, (_, k) => `<i class="${k < h ? '' : 'off'}"></i>`).join('')}</span>`).join('');
+    const c = $('#b-cores');
+    if (c.innerHTML !== html) c.innerHTML = html;
+    $('#b-note').textContent = note;
   }
 
   transit(to: string, sub: string) { $('#transit').innerHTML = to ? `<strong>${to}</strong><span>${sub}</span>` : ''; $('#transit').classList.toggle('on', !!to); }

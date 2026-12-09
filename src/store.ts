@@ -12,6 +12,8 @@ interface Save {
   settings: Settings; golfer: string;
   /** Best total by course, and whether the host has been beaten. */
   best: Record<string, { score: number; beat: boolean }>;
+  /** By planet: whether its boss has been reached, the course it was reached from, and the best boss score. */
+  boss: Record<string, { open: boolean; via: string; score?: number }>;
   seenHelp: boolean;
 }
 
@@ -22,7 +24,7 @@ const fresh = (): Save => ({
     reduceFx: matchMedia('(prefers-reduced-motion: reduce)').matches,
     mulligans: 'hole', gimmes: true, transit: 'race',
   },
-  golfer: 'wren', best: {}, seenHelp: false,
+  golfer: 'wren', best: {}, boss: {}, seenHelp: false,
 });
 
 function load(): Save {

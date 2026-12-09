@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import { Audio } from './audio/audio';
-import { course } from './data/courses';
+import { bossFor, course } from './data/courses';
 import { golfer } from './data/golfers';
 import { planet } from './data/planets';
 import { World } from './render/world';
 import { LOOKS } from './render/atmo';
 import { flatCarry, FULL_SIM, simulate, type SimEvent } from './sim/ball';
 import { RUNS, type Leg } from './data/runs';
-import { Motes, Race, type RaceEvent } from './transit';
+import { Gunnery, Motes, Race, type RaceEvent } from './transit';
 import { clamp, DEG, lerp, smooth } from './sim/math';
 import { GIMME, Round, scoreName, toPar, type StrokeOutcome } from './sim/round';
 import {
@@ -54,6 +54,9 @@ export class Game {
   private lastSetup: { shot: ShotInput; planDist: number } | null = null;
   private motes: Motes | null = null;
   private race: Race | null = null;
+  private gun: Gunnery | null = null;
+  /** Boss core state as shown while a shot plays: a core breaks on screen when the ball reaches it. */
+  private shownHp: number[] | null = null;
   private leg: Leg | null = null;
   private raceOver = 0;
   private landing = V();
@@ -85,7 +88,7 @@ export class Game {
       planet: (id) => { this.world.map.show(id); this.audio.ambience(LOOKS[id === 'vitrine' ? 'gallery' : 'lowtide'].tone, id === 'undertow'); },
       golferView: (id, x) => this.world.map.showGolfer(id, x),
       home: () => this.world.map.show('title'),
-      start: (c, g) => void this.start(c, g),
+      start: (c, g, b) => void this.start(c, g, b), faceBoss: () => void this.faceBoss(),
       club: (s) => this.stepClub(s), type: (id) => this.setType(id),
       strike: (s, h) => { this.shot.spin = s; this.shot.shape = h; this.dirty = true; },
       address: () => this.address(), survey: () => this.cycleSurvey(), board: () => this.board(),
@@ -134,6 +137,7 @@ export class Game {
       if (e.button !== 0) return;
       if (this.state === 'intro') { this.toAim(); return; }
       if (this.state === 'race') { this.fire(); return; }
+      if (this.state === 'fly' && this.gun) { this.fireGun(); return; }
       if (this.state === 'swing') this.swing.down(e.clientX, e.clientY, e.timeStamp);
       else {
         this.drag = { x: e.clientX, y: e.clientY };
@@ -211,6 +215,7 @@ export class Game {
     }
     if (e.code === 'KeyM') { this.mulligan(); return; }
     if (this.state === 'fly') {
+      if (e.code === 'KeyF' && this.gun) { this.fireGun(); return; }
       if (e.code === 'KeyT' || (e.code === 'KeyE' && this.atBall())) this.toAim();
       return;
     }
@@ -246,9 +251,10 @@ export class Game {
 
   // Round flow
 
-  private async start(courseId: string, golferId: string) {
+  /** boss: play the planet's boss on its own, with the course's host looking on. */
+  private async start(courseId: string, golferId: string, boss = false) {
     const c = course(courseId);
-    this.round = new Round(c, planet(c.planet), [golfer(golferId)]);
+    this.round = new Round(c, planet(c.planet), [golfer(golferId)], boss ? [bossFor(c.planet).hole] : undefined);
     this.round.gimme = save.settings.gimmes ? GIMME : 0;
     this.glimpse.bank = 0;
     this.signal = 0;
@@ -263,11 +269,17 @@ export class Game {
     this.ui.prompt('');
     this.ui.hush();
     this.audio.warp();
-    this.ui.transit(r.def.name, `${r.planet.name}. ${r.course.name}, hole ${r.hole + 1} of ${r.course.holes.length}`);
+    this.ui.transit(r.def.name, r.boss ? `${r.planet.name}. Boss battle, par ${r.def.par}` : `${r.planet.name}. ${r.course.name}, hole ${r.hole + 1} of ${r.holes.length}`);
+    this.gun?.dispose();
+    this.gun = null;
     const t0 = performance.now(), span = far ? 900 : 500;
     await this.tween(span, (k) => { w.warp = k; });
     try {
-      await w.loadHole(r.field, r.course.id, r.player.golfer, r.course.host);
+      await w.loadHole(r.field, r.def.look ?? r.course.id, r.player.golfer, r.course.host, r.boss ? bossFor(r.planet.id) : undefined);
+      if (r.boss) {
+        this.gun = new Gunnery(r.planet.scale, 30 + 16 * r.planet.scale, bossFor(r.planet.id).coreCol, (x, z) => w.surface(x, z));
+        w.scene.add(this.gun.group);
+      }
     } catch (e) {
       console.error(e);
       this.ui.toast('This hole failed to load', 'Try a lower graphics setting', 6000);
@@ -378,6 +390,45 @@ export class Game {
     this.toTee();
   }
 
+  // The boss
+
+  private get bossDef() { return this.round?.boss ? bossFor(this.round.planet.id) : null; }
+  private bossLine(kind: 'crack' | 'broken' | 'hit') { const l = this.bossDef!.lines[kind]; return l[Math.floor(Math.random() * l.length)]; }
+
+  private fireGun() {
+    const r = this.round, w = this.world;
+    if (!r || !this.gun || !w.boss || this.state !== 'fly') return;
+    if (this.gun.fire(w.ship, w.boss.targets(this.clock, r.hp))) this.audio.zap(true);
+  }
+
+  /** The gun reached a core: the rules decide whether it counts. */
+  private gunHit(core: number) {
+    const r = this.round!, b = this.bossDef!, res = r.crack(core);
+    if (res === null) { this.ui.toast('It reseals', `The gun can crack each ${b.core[0]} once per stroke`, 1500); this.audio.clang(10); return; }
+    this.audio.well();
+    if (res === 'cracked') {
+      this.ui.toast(`${b.core[0][0].toUpperCase()}${b.core[0].slice(1)} cracked`, `${r.hp[core]} more ${r.hp[core] === 1 ? 'hit' : 'hits'}, or one ball`, 1600);
+      if (Math.random() < 0.5) this.ui.say(b.name, this.bossLine('crack'), 2600);
+    } else this.bossBroke([core]);
+  }
+
+  /** Cores broke, by ball or gun: the hole moves on a phase. */
+  private bossBroke(cores: number[], at?: { x: number; z: number }) {
+    const r = this.round!, b = this.bossDef!, w = this.world, f = r.field;
+    for (const i of cores) { const p = at ?? f.coreAt(i, this.clock, { x: 0, y: 0, z: 0 }); w.pulse(p.x, p.z, 1.6); }
+    this.audio.holed();
+    w.rebuildHazards();
+    this.dirty = true;
+    const left = (this.shownHp ?? r.hp).filter((h) => h > 0).length;
+    if (left === 0) {
+      this.ui.toast('The green is open', `Every ${b.core[0]} is broken. Hole out`, 3400);
+      this.ui.say(b.name, `${b.lines.open} ${f.phaseDef?.line ?? ''}`, 7000);
+    } else {
+      this.ui.toast(cores.length > 1 ? `${cores.length} ${b.core[1]} broken` : `${b.core[0][0].toUpperCase()}${b.core[0].slice(1)} broken`, `${left} left`, 2600);
+      this.ui.say(b.name, `${this.bossLine('broken')} ${f.phaseDef?.line ?? ''}`, 6500);
+    }
+  }
+
   /** Ends the run: the host is waiting at the tee, as on an ordinary arrival. */
   private toTee() {
     const w = this.world, r = this.round!, hole = r.hole;
@@ -432,7 +483,7 @@ export class Game {
   private setup() {
     const r = this.round!, p = r.player, d = r.distance(), near = r.nearGreen();
     this.types = availableTypes(d, p.lie, near, r.planet);
-    const c = caddie(d, p.lie, near, r.planet);
+    let c = caddie(d, p.lie, near, r.planet);
     const { pin } = r.field;
     let tx = pin.x, tz = pin.z;
     this.glimpse.on = false;
@@ -442,6 +493,12 @@ export class Game {
       const ahead = r.field.nodes.filter((n) => Math.hypot(n.x - pin.x, n.z - pin.z) < d);
       const n = ahead.reduce((a, b) => (Math.abs(Math.hypot(b.x - p.pos.x, b.z - p.pos.z) - want) < Math.abs(Math.hypot(a.x - p.pos.x, a.z - p.pos.z) - want) ? b : a), ahead[0]);
       if (n) { tx = n.x; tz = n.z; }
+    }
+    // While the green is sealed, the caddie lines up the nearest core in reach instead.
+    if (r.boss && !r.field.cupOpen) {
+      const k = r.field.cores.map((_, i) => r.field.coreAt(i, this.clock, { x: 0, y: 0, z: 0 })).filter((_, i) => r.hp[i] > 0)
+        .map((q) => ({ q, d: Math.hypot(q.x - p.pos.x, q.z - p.pos.z) })).filter((q) => q.d < r.planet.driverCarry * 1.05).sort((a, b) => a.d - b.d)[0];
+      if (k) { tx = k.q.x; tz = k.q.z; c = caddie(k.d, p.lie, false, r.planet); }
     }
     this.shot = {
       ...this.shot, ...c, aim: Math.atan2(tx - p.pos.x, -(tz - p.pos.z)), spin: 0, shape: 0, power: 1, face: 0, tempo: 0,
@@ -535,7 +592,10 @@ export class Game {
   private mulligan() {
     if (!this.canMulligan()) return;
     const r = this.round!, w = this.world;
+    const phase = r.field.phase;
+    this.shownHp = null;
     r.undo();
+    if (r.field.phase !== phase) this.world.rebuildHazards();
     this.mullUsed = true;
     this.outcome = null;
     this.events = [];
@@ -626,6 +686,7 @@ export class Game {
     Object.assign(this.shot, s, { clock: this.clock, shapeMode: save.settings.shape });
     const from = this.world.ballAt;
     this.strokeBall.copy(from);
+    this.shownHp = r.boss ? [...r.hp] : null;
     this.outcome = r.play(this.shot);
     this.events = [...this.outcome.result.events];
     const pure = Math.abs(s.face) < 0.1 && Math.abs(s.tempo) < 0.13 && s.power <= 1.005;
@@ -646,7 +707,7 @@ export class Game {
     const side = s.face < 0 ? 'left' : 'right';
     const words = pure ? 'Pure' : s.tempo < -0.4 ? 'Slow through the ball' : s.tempo > 0.4 ? 'Rushed' : Math.abs(s.face) < 0.3 ? `Slightly ${side}` : Math.abs(s.face) < 0.65 ? `Pushed ${side}`.replace('Pushed left', 'Pulled left') : `Wild ${side}`;
     this.ui.toast(words, `${Math.round(s.power * 100)}% power`, 1500);
-    if (pure && p.strokes > 0 && this.shot.type !== 'putt' && Math.random() < 0.5) this.hostSays('pure', 1400);
+    if (pure && !r.boss && p.strokes > 0 && this.shot.type !== 'putt' && Math.random() < 0.5) this.hostSays('pure', 1400);
   }
 
   private hostSays(kind: LineKind, delay = 0) {
@@ -664,6 +725,9 @@ export class Game {
     const o = this.outcome!, r = this.round!, res = o.result;
     this.state = 'settle';
     this.t = 0;
+    // The cores were drawn on the shot's own clock while it played; carry on from there.
+    this.clock = Math.max(this.clock, this.shot.clock + this.playT);
+    this.shownHp = null;
     if (res.outcome === 'holed') return;
     if (o.gimme) this.ui.toast('Gimme', `${distAuto(Math.hypot(res.end.x - r.field.pin.x, res.end.z - r.field.pin.z))} out, tapped in`, 2200);
     else if (o.pickedUp) this.ui.toast('Stroke limit', 'Ball picked up');
@@ -690,6 +754,12 @@ export class Game {
     this.world.setTarget(0, 0, 1, 0);
     this.ui.mode('none');
     this.ui.hush();
+    const b = this.bossDef;
+    if (b) {
+      const lost = this.outcome!.pickedUp;
+      this.ui.holeDone(r, lost ? `${b.name} keeps the green` : `${b.name} falls. ${scoreName(r.player.strokes, r.def.par)}`, `${b.name}: “${lost ? b.lines.lose : b.lines.win}”`);
+      return;
+    }
     const name = this.outcome!.pickedUp ? 'Picked up' : scoreName(r.player.strokes, r.def.par);
     this.ui.holeDone(r, name, this.line(d < 0 ? 'under' : d === 0 ? 'par' : 'over'));
   }
@@ -697,11 +767,30 @@ export class Game {
   private async next() {
     const r = this.round!;
     if (!r.roundDone) { r.nextHole(); await this.load(false); return; }
+    const planetId = r.planet.id, seen = save.boss[planetId];
+    if (r.boss) {
+      const b = bossFor(planetId), me = r.players[0].card[r.hole], won = this.outcome?.pickedUp === false;
+      const record = won && (!seen?.score || me < seen.score);
+      save.boss[planetId] = { open: true, via: seen?.via ?? r.course.id, score: record ? me : seen?.score };
+      persist();
+      this.ui.bossSummary(r, won ? `${b.name} is beaten` : `${b.name} holds`, won ? b.lines.win : b.lines.lose, record);
+      return;
+    }
+    save.boss[planetId] = { ...seen, open: true, via: r.course.id };
     const mine = r.players[0].card.reduce((a, b) => a + b, 0), host = r.course.holes.reduce((a, h) => a + h.rival, 0);
     const old = save.best[r.course.id], beat = mine < host, record = !old || mine < old.score;
     save.best[r.course.id] = { score: record ? mine : old.score, beat: beat || !!old?.beat };
     persist();
     this.ui.summary(r, beat ? `You beat ${r.course.host.name}` : mine === host ? 'All square' : `${r.course.host.name} wins by ${mine - host}`, this.line(beat ? 'win' : mine === host ? 'tie' : 'lose'), record);
+  }
+
+  /** The optional fourth hole, after the course is done. */
+  private async faceBoss() {
+    const r = this.round;
+    if (!r || !r.roundDone || r.boss) return;
+    r.addHole(bossFor(r.planet.id).hole);
+    r.nextHole();
+    await this.load(false);
   }
 
   private quit() {
@@ -710,6 +799,8 @@ export class Game {
     this.swing.disarm();
     this.race?.dispose(); this.race = null;
     this.motes?.dispose(); this.motes = null;
+    this.gun?.dispose(); this.gun = null;
+    this.ui.bossBar(null);
     this.round = null;
     this.state = 'menu';
     this.ui.mode('none'); this.ui.prompt(''); this.ui.hush();
@@ -742,10 +833,11 @@ export class Game {
   private refreshHud() {
     const r = this.round!, p = r.player, f = r.field, s = this.shot, d = r.distance(), putt = s.type === 'putt';
     const rise = f.pin.y - f.height(p.pos.x, p.pos.z);
-    const done = r.players[0].card.reduce((a, b) => a + b, 0) - r.course.holes.slice(0, r.players[0].card.length).reduce((a, h) => a + h.par, 0);
+    const played = r.holes.slice(0, r.players[0].card.length).filter((h) => !h.boss);
+    const done = played.reduce((a, _, i) => a + r.players[0].card[i], 0) - played.reduce((a, h) => a + h.par, 0);
     const look = this.state === 'fly' ? -this.world.ship.yaw : s.aim;
     this.ui.hud({
-      hole: `${r.hole + 1}. ${r.def.name}`, course: r.course.name, par: r.def.par, stroke: p.strokes + 1, score: r.players[0].card.length ? `Round ${toPar(done)}` : '',
+      hole: r.boss ? r.def.name : `${r.hole + 1}. ${r.def.name}`, course: r.boss ? 'Boss battle' : r.course.name, par: r.def.par, stroke: p.strokes + 1, score: played.length ? `Round ${toPar(done)}` : '',
       pin: distAuto(d), rise: Math.abs(rise) < 0.05 ? 'Level' : `${dist(Math.abs(rise), Math.abs(rise) < 10 ? 1 : 0)} ${rise > 0 ? 'up' : 'down'}`,
       windSpeed: `${f.wind.speed} m/s`, windAngle: r.def.wind[1] - look / DEG, gravity: `${(r.planet.gravity / 9.81).toFixed(2)} g`,
       lie: r.planet.surfaces[p.lie].label, club: s.club, clubName: putt ? 'Putter' : club(s.club).name,
@@ -886,6 +978,8 @@ export class Game {
         case 'bounce': this.audio.bounce(e.speed, e.surface); if (e.speed > 4) w.pulse(e.x, e.z, clamp(e.speed / 18, 0.25, 1)); break;
         case 'prop': this.audio.clang(e.speed); break;
         case 'well': this.audio.well(); break;
+        case 'core': if (this.shownHp && e.core !== undefined && this.shownHp[e.core] > 0) { this.shownHp[e.core] = 0; this.bossBroke([e.core], e); } break;
+        case 'shield': this.audio.clang(e.speed * 2); w.pulse(e.x, e.z, 0.6); break;
         case 'skip': this.audio.splash(true); w.pulse(e.x, e.z, 0.8); break;
         case 'splash': this.audio.splash(false); w.pulse(e.x, e.z, 1); break;
         case 'holed': {
@@ -902,10 +996,18 @@ export class Game {
 
   private flyShip(dt: number) {
     const k = (c: string) => (this.keys.has(c) ? 1 : 0), w = this.world, s = w.ship, r = this.round!, p = r.player.pos;
+    const shaken = this.gun && this.gun.stunned > 0 ? 0.35 : 1;
     s.fly(dt, {
-      fwd: Math.max(k('KeyW'), k('ArrowUp')) - Math.max(k('KeyS'), k('ArrowDown')), turn: Math.max(k('KeyD'), k('ArrowRight')) - Math.max(k('KeyA'), k('ArrowLeft')),
-      lift: k('Space') - k('KeyC'), boost: !!(k('ShiftLeft') || k('ShiftRight')),
+      fwd: (Math.max(k('KeyW'), k('ArrowUp')) - Math.max(k('KeyS'), k('ArrowDown'))) * shaken, turn: (Math.max(k('KeyD'), k('ArrowRight')) - Math.max(k('KeyA'), k('ArrowLeft'))) * shaken,
+      lift: k('Space') - k('KeyC'), boost: shaken === 1 && !!(k('ShiftLeft') || k('ShiftRight')),
     }, 30 + 16 * r.planet.scale, (x, z) => w.surface(x, z));
+    if (this.gun && w.boss) {
+      for (const e of this.gun.update(dt, s, w.boss.targets(this.clock, r.hp))) {
+        if (e.kind === 'core') this.gunHit(e.core);
+        else if (e.kind === 'enemyFire') this.audio.zap(false);
+        else if (e.kind === 'stunned') { this.audio.clang(25); this.ui.toast('Hit', 'Controls shaken', 800); if (Math.random() < 0.4) this.ui.say(this.bossDef!.name, this.bossLine('hit'), 2400); }
+      }
+    }
     const q = s.root.position, limit = r.field.oob * 2.2, bd = r.field.bounds;
     q.x = clamp(q.x, bd.x0 - limit, bd.x1 + limit); q.z = clamp(q.z, bd.z0 - limit, bd.z1 + limit);
     q.y = Math.min(q.y, 130 * r.planet.scale);
@@ -923,7 +1025,7 @@ export class Game {
     const away = Math.hypot(p.x - q.x, p.z - q.z);
     const rel = Math.atan2(p.x - q.x, -(p.z - q.z)) + s.yaw, side = Math.sin(rel), ahead = Math.cos(rel) > 0.94;
     const sig = this.motes ? `<span>Signal ${this.signal} of ${SIGNAL}</span>` : '';
-    this.ui.prompt(sig + (this.atBall() ? key('E', 'Step out') : `<span>Ball ${dist(away)} ${ahead ? 'ahead' : side > 0 ? 'to the right' : 'to the left'}</span>${key('W A S D', 'Fly')}${key('Shift', 'Boost')}`) + (this.atBall() ? '' : key('T', 'Skip to ball')) + (this.canMulligan() ? key('M', 'Mulligan') : ''));
+    this.ui.prompt(sig + (this.gun && !r.field.cupOpen ? key('F', 'Fire') : '') + (this.atBall() ? key('E', 'Step out') : `<span>Ball ${dist(away)} ${ahead ? 'ahead' : side > 0 ? 'to the right' : 'to the left'}</span>${key('W A S D', 'Fly')}${key('Shift', 'Boost')}`) + (this.atBall() ? '' : key('T', 'Skip to ball')) + (this.canMulligan() ? key('M', 'Mulligan') : ''));
   }
 
   /** Behind and above the ship, widening with speed. */
@@ -1011,6 +1113,14 @@ export class Game {
         }
       }
     }
+    if (r?.boss && w.boss) {
+      w.coreClock = this.state === 'flight' ? this.shot.clock + this.playT : this.clock;
+ const hp = this.shownHp ?? r.hp;
+      w.bossHp = hp;
+      const b = this.bossDef!, broken = hp.filter((h) => h <= 0).length;
+      this.ui.bossBar(['aim', 'swing', 'flight', 'settle', 'fly'].includes(this.state) ? b.name : null, hp, r.boss.hp,
+        broken === hp.length ? 'The green is open. Hole out' : `${broken} of 3 ${b.core[1]} broken. A ball breaks one; the gun cracks one per stroke`);
+    } else this.ui.bossBar(null);
     const sp = dt > 0 ? Math.min(120, this.lastCam.distanceTo(w.camera.position) / dt) : 0;
     this.lastCam.copy(w.camera.position);
     this.audio.update(r && !w.showMap ? r.field.wind.speed : 0, w.showMap ? 0 : sp, w.ship.thrust, (this.state === 'fly' || this.state === 'race') && !this.paused);

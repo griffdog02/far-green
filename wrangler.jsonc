@@ -5,6 +5,12 @@
   "observability": {
     "enabled": true
   },
+  "workers_dev": true,
+  "preview_urls": true,
+  "routes": [
+    { "pattern": "fargreen.io", "custom_domain": true },
+    { "pattern": "www.fargreen.io", "custom_domain": true }
+  ],
   "assets": {
     "not_found_handling": "single-page-application"
   }

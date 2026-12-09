@@ -18,12 +18,13 @@ Then open http://localhost:5173.
 | `npm run dev` | Local development server |
 | `npm run lan` | Same, but other devices on your network can open it and play their own round |
 | `npm run build` | Type-check and write the finished site to `dist/` |
-| `npm run preview` | Serve the finished build locally |
+| `npm run preview` | Build, then serve it locally the way Cloudflare will |
+| `npm run deploy` | Build and publish to Cloudflare |
 | `npm test` | Physics, swing and rules tests, including a bot that plays every hole |
 
 ## Put it online
 
-The build is a folder of static files. On Cloudflare Pages, connect the GitHub repository and set the build command to `npm run build` and the output directory to `dist`. No server or environment variables are needed.
+The game is a folder of static files served by Cloudflare (`wrangler.jsonc`). Sign in once with `npx wrangler login`, then `npm run deploy` builds and publishes it. No server code or environment variables are needed.
 
 ## What is in version one
 

@@ -8,6 +8,8 @@ import { shotType } from '../sim/shots';
 import type { CourseDef } from '../sim/types';
 import { dist, persist, save, type Settings } from '../store';
 
+/** Shown on the title screen, so it is easy to tell which build is live. Keep in step with package.json. */
+const VERSION = '0.2.0';
 const $ = <T extends HTMLElement>(s: string) => document.querySelector(s) as T;
 const total = (a: number[]) => a.reduce((x, y) => x + y, 0);
 const coursePar = (c: CourseDef) => total(c.holes.map((h) => h.par));
@@ -137,7 +139,8 @@ export class UI {
           <button data-do="controls">Controls</button>
           <button data-do="settings">Settings</button>
         </nav>
-      </div>`, 'title-screen');
+      </div>
+      <span class="version">Version ${VERSION}</span>`, 'title-screen');
   }
 
   planets(id: string) {

@@ -148,6 +148,7 @@ export class World {
     this.sun.shadow.normalBias = 0.015;
     this.scene.add(this.sky, this.hole, this.sun, this.sun.target, this.ball, this.trail.mesh, this.preview.mesh, this.ship.root, this.ballBlob);
     this.map = new StarMap();
+    this.map.bake(this.renderer);
     this.setQuality(quality);
     addEventListener('resize', () => this.resize());
   }

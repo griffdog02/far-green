@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GOLFERS } from '../data/golfers';
 import { dailyChallenge, dateKey } from '../sim/daily';
+import { phone } from '../device';
 import { U } from './atmo';
 import { Figure } from './figure';
 
@@ -24,7 +25,7 @@ const VERT = 'varying vec3 vObj,vW; void main(){ vObj=position; vec4 w=modelMatr
 
 interface BodyLook {
   id: string; radius: number; atmo: string; atmo2: string; shell: number; haze: number;
-  surface: string; ring?: { tilt: THREE.Euler; inner: number; outer: number }; clouds?: boolean; moon?: boolean;
+  surface: string; bake: string; ring?: { tilt: THREE.Euler; inner: number; outer: number }; clouds?: boolean; moon?: boolean;
 }
 
 const COMMON = /* glsl */ `
@@ -35,22 +36,48 @@ float ringD(float r){ if(r<uRingIn||r>uRingOut) return 0.; float t=(r-uRingIn)/(
 float ringShadow(vec3 p){ if(uRingOut<=0.) return 0.; float dn=dot(uSun,uRingN); if(abs(dn)<1e-3) return 0.; float t=dot(uCenter-p,uRingN)/dn; if(t<=0.) return 0.; return ringD(length(p+uSun*t-uCenter)/uRad); }
 `;
 
-const VITRINE = /* glsl */ `
+/**
+ * Planet surfaces are baked once at start into equirectangular maps (see StarMap.bake): the many-octave noise,
+ * Voronoi cracks and finite-difference bump normals run for each texel a single time, and the spinning planet only
+ * looks them up and lights them. Bake shaders write one of two maps, chosen by uOut.
+ */
+const BAKE_VERT = 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.,1.); }';
+const BAKE_HEAD = /* glsl */ `
+uniform float uOut; varying vec2 vUv;
+vec3 dirOf(vec2 uv){ float lon=(uv.x-.5)*6.2831853, lat=(uv.y-.5)*3.1415927; return vec3(cos(lat)*cos(lon), sin(lat), cos(lat)*sin(lon)); }
+`;
+/** Equirectangular lookup matching dirOf. */
+const EQ = /* glsl */ `
+uniform sampler2D tA, tB;
+vec2 eq(vec3 n){ return vec2(atan(n.z,n.x)*.15915494+.5, asin(clamp(n.y,-1.,1.))*.31830989+.5); }
+`;
+
+const VITRINE_BAKE = /* glsl */ `
 float H(vec3 p){ return fbm(p*2.4)*.55+ridge(p*3.3+2.)*.55; }
 void main(){
-  vec3 n=normalize(vObj); vec3 t1=normalize(cross(n,vec3(.01,1.,.02))), t2=cross(n,t1);
+  vec3 n=dirOf(vUv); vec3 t1=normalize(cross(n,vec3(.01,1.,.02))), t2=cross(n,t1);
   float e=.0035, h0=H(n), h1=H(normalize(n+t1*e)), h2=H(normalize(n+t2*e));
   float f0=fbm3(n*2.9+7.); float basin=smoothstep(.335,.315,f0);
   vec3 nb=normalize(n-(1.-basin)*1.1*((h1-h0)*t1+(h2-h0)*t2)/e*.06);
   vec2 v=vor(n*5.2), v2=vor(n*15.+3.);
   float crack=1.-smoothstep(0.,.03,v.y), crack2=1.-smoothstep(0.,.022,v2.y);
-  vec3 N=normalize(uRot*nb), Ns=normalize(uRot*n), V=normalize(cameraPosition-vW), L=uSun;
-  float ls=dot(Ns,L), day=smoothstep(-.02,.14,ls);
   vec3 alab=mix(vec3(.50,.49,.47),vec3(.95,.93,.89),smoothstep(.25,.85,h0));
   alab=mix(alab,vec3(.80,.84,.88),smoothstep(.55,.9,ridge(n*7.))*.6);
   vec3 col=mix(alab,vec3(.02,.024,.03),max(crack*.8,crack2*.4)*(1.-basin));
   float rim=smoothstep(.315,.335,f0)*smoothstep(.38,.34,f0);
   col=mix(col,vec3(1.,.99,.97),rim*.7);
+  // Inside the glass basins the albedo is unused, so it carries the fine cracks seen through the glass instead.
+  col=mix(col,vec3(crack2),step(.999,basin));
+  gl_FragColor=uOut<.5?vec4(col,basin):vec4(nb*.5+.5,crack);
+}`;
+
+const VITRINE = /* glsl */ `
+void main(){
+  vec3 n=normalize(vObj); vec2 uv=eq(n); vec4 A=texture2D(tA,uv), B=texture2D(tB,uv);
+  float basin=A.a, crack=B.a; vec3 col=A.rgb, nb=normalize(B.xyz*2.-1.);
+  float crack2=basin>.999?col.r:0.;
+  vec3 N=normalize(uRot*nb), Ns=normalize(uRot*n), V=normalize(cameraPosition-vW), L=uSun;
+  float ls=dot(Ns,L), day=smoothstep(-.02,.14,ls);
   float dif=max(dot(N,L),0.)*day;
   vec3 lit=col*dif*1.2;
   vec3 R=reflect(-V,N); float rl=max(dot(R,L),0.);
@@ -61,27 +88,34 @@ void main(){
   lit+=vec3(1.,.98,.95)*pow(rl,160.)*1.2*crack*day*(1.-basin);
   lit*=1.-.65*ringShadow(vW);
   lit+=uAtm2*exp(-pow(ls/.07,2.))*.05;
-  lit+=col*.006;
+  lit+=col*.006*(1.-basin);
   float limb=pow(1.-max(dot(Ns,V),0.),2.6);
   lit=mix(lit,uAtm*1.1,limb*smoothstep(-.25,.5,ls)*.55);
   gl_FragColor=vec4(lit,1.);
 }`;
 
-const UNDERTOW = /* glsl */ `
+const UNDERTOW_BAKE = /* glsl */ `
 void main(){
-  vec3 n=normalize(vObj);
+  vec3 n=dirOf(vUv);
   float c=fbm(n*1.9+3.); float land=smoothstep(.585,.6,c); float shelf=smoothstep(.47,.585,c)*(1.-land);
   float cont=fbm3(n*7.);
   float lines=pow(.5+.5*sin(c*150.+cont*7.),10.)*shelf;
+  vec3 deep=mix(vec3(.002,.018,.026),vec3(.006,.06,.075),fbm3(n*4.+1.));
+  vec3 shal=mix(deep,vec3(.012,.13,.13),shelf*.8);
+  vec3 ground=mix(vec3(.018,.026,.03),vec3(.07,.08,.065),fbm3(n*11.));
+  vec3 col=mix(shal,ground,land);
+  gl_FragColor=uOut<.5?vec4(col,land):vec4(lines,cont,shelf,c);
+}`;
+
+const UNDERTOW = /* glsl */ `
+void main(){
+  vec3 n=normalize(vObj); vec2 uv=eq(n); vec4 A=texture2D(tA,uv), B=texture2D(tB,uv);
+  vec3 col=A.rgb; float land=A.a, lines=B.x, cont=B.y, shelf=B.z, c=B.w;
   vec3 Ns=normalize(uRot*n), V=normalize(cameraPosition-vW), L=uSun;
   vec3 t1=normalize(cross(n,vec3(.01,1.,.02))), t2=cross(n,t1);
   float w0=n3(n*60.+uTime*.05), w1=n3((n+t1*.004)*60.+uTime*.05), w2=n3((n+t2*.004)*60.+uTime*.05);
   vec3 N=normalize(uRot*normalize(n-(1.-land)*((w1-w0)*t1+(w2-w0)*t2)*.35));
   float ls=dot(Ns,L), day=smoothstep(-.03,.16,ls);
-  vec3 deep=mix(vec3(.002,.018,.026),vec3(.006,.06,.075),fbm3(n*4.+1.));
-  vec3 shal=mix(deep,vec3(.012,.13,.13),shelf*.8);
-  vec3 ground=mix(vec3(.018,.026,.03),vec3(.07,.08,.065),fbm3(n*11.));
-  vec3 col=mix(shal,ground,land);
   vec3 lit=col*max(dot(Ns,L),0.)*day*1.7;
   vec3 R=reflect(-V,N); float rl=max(dot(R,L),0.);
   float fr=pow(1.-max(dot(Ns,V),0.),5.);
@@ -95,20 +129,35 @@ void main(){
   gl_FragColor=vec4(lit,1.);
 }`;
 
-const CLOUDS = /* glsl */ `
+const CLOUDS_BAKE = /* glsl */ `
 void main(){
-  vec3 n=normalize(vObj); float a=uTime*.006; n=vec3(cos(a)*n.x-sin(a)*n.z,n.y,sin(a)*n.x+cos(a)*n.z);
-  vec3 q=n+.28*vec3(fbm3(n*2.2+uTime*.01),fbm3(n*2.2+5.),fbm3(n*2.2+9.-uTime*.01));
+  vec3 n=dirOf(vUv);
+  vec3 q=n+.28*vec3(fbm3(n*2.2),fbm3(n*2.2+5.),fbm3(n*2.2+9.));
   float d=fbm(vec3(q.x*3.,q.y*11.,q.z*3.));
   float band=.5+.5*sin(n.y*13.+fbm3(n*2.)*5.);
   float streak=fbm3(vec3(q.x*2.,q.y*30.,q.z*2.));
   float al=smoothstep(.5,.8,d*.7+band*.25+streak*.2)*.62;
+  gl_FragColor=vec4(al,d,0.,1.);
+}`;
+
+const CLOUDS = /* glsl */ `
+void main(){
+  vec3 n=normalize(vObj); float a=uTime*.006; n=vec3(cos(a)*n.x-sin(a)*n.z,n.y,sin(a)*n.x+cos(a)*n.z);
+  vec2 T=texture2D(tA,eq(n)).rg; float al=T.x, d=T.y;
   vec3 Ns=normalize(uRot*normalize(vObj)), V=normalize(cameraPosition-vW);
   float ls=dot(Ns,uSun), day=smoothstep(-.05,.2,ls);
   vec3 c=mix(vec3(.32,.46,.5),vec3(.78,.86,.88),d)*max(ls,0.)*day*1.05+uAtm2*exp(-pow(ls/.1,2.))*.12;
   al*=1.-pow(1.-max(dot(Ns,V),0.),6.)*.6;
   gl_FragColor=vec4(c,al*(.35+.65*day));
 }`;
+
+const SKY_BAKE = /* glsl */ `
+void main(){ vec3 n=dirOf(vUv);
+  float band=exp(-pow(dot(n,normalize(vec3(.3,1.,-.2)))/.22,2.));
+  float f=fbm(n*2.6), g=fbm(n*7.+f*2.);
+  vec3 c=vec3(.003,.004,.008)+vec3(.012,.016,.03)*band*g*1.6+vec3(.02,.008,.014)*pow(f,4.)*1.5*band;
+  float dust=smoothstep(.55,.75,fbm(n*5.+3.))*band; c*=1.-dust*.6;
+  gl_FragColor=vec4(c,1.); }`;
 
 const ATMO = /* glsl */ `
 uniform float uShell, uHaze;
@@ -158,6 +207,10 @@ export class StarMap {
   private moonA = 0;
   private sat?: THREE.Mesh;
   private survey?: THREE.Group;
+  /** Maps still to be baked, filled once by bake() as soon as there is a renderer. */
+  private bakes: { frag: string; rt: THREE.WebGLRenderTarget; out: number }[] = [];
+  /** Bake resolution: 2048x1024 keeps Vitrine's cracks sharp on a desktop screen; phones use half. */
+  private texW = phone ? 1024 : 2048;
 
   constructor() {
     this.scene.fog = new THREE.Fog('#000', 1, 2);
@@ -169,8 +222,8 @@ export class StarMap {
     this.moonA = Math.atan2(right.z, right.x) - 0.35;
     const vit = new THREE.Vector3(14, 1, -6);
     const und = vit.clone().addScaledVector(this.camDir, -170).addScaledVector(right, -105).add(new THREE.Vector3(0, 46, 0));
-    this.addBody({ id: 'vitrine', radius: 9, atmo: '#bfe6ff', atmo2: '#7fd6ff', shell: 1.035, haze: 3.2, surface: VITRINE, ring: { tilt: new THREE.Euler(1.2, 0.25, 0.32), inner: 1.6, outer: 2.15 } }, vit);
-    this.addBody({ id: 'undertow', radius: 11.5, atmo: '#3fe0b4', atmo2: '#4a52ff', shell: 1.055, haze: 3.6, surface: UNDERTOW, clouds: true, moon: true }, und);
+    this.addBody({ id: 'vitrine', radius: 9, atmo: '#bfe6ff', atmo2: '#7fd6ff', shell: 1.035, haze: 3.2, surface: VITRINE, bake: VITRINE_BAKE, ring: { tilt: new THREE.Euler(1.2, 0.25, 0.32), inner: 1.6, outer: 2.15 } }, vit);
+    this.addBody({ id: 'undertow', radius: 11.5, atmo: '#3fe0b4', atmo2: '#4a52ff', shell: 1.055, haze: 3.6, surface: UNDERTOW, bake: UNDERTOW_BAKE, clouds: true, moon: true }, und);
     this.buildReticle();
     this.buildSky();
 
@@ -207,12 +260,16 @@ export class StarMap {
     const ringN = new THREE.Vector3(0, 0, 1).applyEuler(look.ring?.tilt ?? new THREE.Euler()).normalize();
     const rot = { value: new THREE.Matrix3() };
     const u = this.uniforms(look.id, look, at, rot, ringN);
-    const surf = new THREE.Mesh(new THREE.SphereGeometry(1, 128, 96), new THREE.ShaderMaterial({ uniforms: u, vertexShader: VERT, fragmentShader: NOISE3 + COMMON + look.surface }));
+    const rtA = this.target(this.texW), rtB = this.target(this.texW);
+    this.bakes.push({ frag: look.bake, rt: rtA, out: 0 }, { frag: look.bake, rt: rtB, out: 1 });
+    const surf = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), new THREE.ShaderMaterial({ uniforms: { ...u, tA: { value: rtA.texture }, tB: { value: rtB.texture } }, vertexShader: VERT, fragmentShader: NOISE3 + COMMON + EQ + look.surface }));
     surf.scale.setScalar(look.radius); surf.rotation.z = 0.12; g.add(surf);
     this.bodies[look.id] = surf; this.rots.push({ mesh: surf, u: rot }); this.spin.push({ o: surf, s: 0.01 });
     if (look.clouds) {
       const crot = { value: new THREE.Matrix3() };
-      const cl = new THREE.Mesh(new THREE.SphereGeometry(1, 128, 96), new THREE.ShaderMaterial({ uniforms: { ...u, uRot: crot }, vertexShader: VERT, fragmentShader: NOISE3 + COMMON + CLOUDS, transparent: true, depthWrite: false }));
+      const rtC = this.target(this.texW);
+      this.bakes.push({ frag: CLOUDS_BAKE, rt: rtC, out: 0 });
+      const cl = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), new THREE.ShaderMaterial({ uniforms: { ...u, uRot: crot, tA: { value: rtC.texture }, tB: { value: rtC.texture } }, vertexShader: VERT, fragmentShader: NOISE3 + COMMON + EQ + CLOUDS, transparent: true, depthWrite: false }));
       cl.scale.setScalar(look.radius * 1.012); cl.renderOrder = 1; g.add(cl);
       this.rots.push({ mesh: cl, u: crot }); this.spin.push({ o: cl, s: 0.016 });
     }
@@ -243,6 +300,31 @@ export class StarMap {
     }
   }
 
+  private target(w: number) {
+    return new THREE.WebGLRenderTarget(w, w / 2, {
+      type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, depthBuffer: false, wrapS: THREE.RepeatWrapping,
+    });
+  }
+
+  /** Runs the expensive surface, cloud and sky noise once per texel into the maps the orbit view samples. */
+  bake(renderer: THREE.WebGLRenderer) {
+    if (!this.bakes.length) return;
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)), scene = new THREE.Scene(), cam = new THREE.Camera();
+    quad.frustumCulled = false;
+    scene.add(quad);
+    const prev = renderer.getRenderTarget();
+    for (const b of this.bakes) {
+      const m = new THREE.ShaderMaterial({ vertexShader: BAKE_VERT, fragmentShader: NOISE3 + BAKE_HEAD + b.frag, uniforms: { uOut: { value: b.out } }, depthTest: false, depthWrite: false });
+      quad.material = m;
+      renderer.setRenderTarget(b.rt);
+      renderer.render(scene, cam);
+      m.dispose();
+    }
+    renderer.setRenderTarget(prev);
+    quad.geometry.dispose();
+    this.bakes = [];
+  }
+
   private lineMat(color: string, opacity: number) {
     const m = new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false, fog: false });
     this.reticleMats.push(m); m.userData.base = opacity; return m;
@@ -267,16 +349,12 @@ export class StarMap {
   }
 
   private buildSky() {
+    const rtS = this.target(this.texW);
+    this.bakes.push({ frag: SKY_BAKE, rt: rtS, out: 0 });
     const sky = new THREE.Mesh(new THREE.SphereGeometry(1400, 32, 20), new THREE.ShaderMaterial({
-      side: THREE.BackSide, depthWrite: false, uniforms: { uTime: U.uTime },
-      vertexShader: 'varying vec3 vObj,vW; void main(){ vObj=position; vW=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
-      fragmentShader: NOISE3 + `varying vec3 vObj,vW; uniform float uTime;
-        void main(){ vec3 n=normalize(vObj);
-          float band=exp(-pow(dot(n,normalize(vec3(.3,1.,-.2)))/.22,2.));
-          float f=fbm(n*2.6), g=fbm(n*7.+f*2.);
-          vec3 c=vec3(.003,.004,.008)+vec3(.012,.016,.03)*band*g*1.6+vec3(.02,.008,.014)*pow(f,4.)*1.5*band;
-          float dust=smoothstep(.55,.75,fbm(n*5.+3.))*band; c*=1.-dust*.6;
-          gl_FragColor=vec4(c,1.); }`,
+      side: THREE.BackSide, depthWrite: false, uniforms: { tA: { value: rtS.texture }, tB: { value: rtS.texture } },
+      vertexShader: 'varying vec3 vObj; void main(){ vObj=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+      fragmentShader: EQ + 'varying vec3 vObj; void main(){ gl_FragColor=vec4(texture2D(tA,eq(normalize(vObj))).rgb,1.); }',
     }));
     this.scene.add(sky);
     const N = 6000, pos = new Float32Array(N * 3), col = new Float32Array(N * 3), size = new Float32Array(N), ph = new Float32Array(N);

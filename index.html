@@ -2,9 +2,11 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="Far Green: golf on planets that should be empty. Runs in the browser.">
   <meta name="theme-color" content="#07090d">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Far Green</title>
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
 </head>
@@ -60,6 +62,8 @@
         <div class="read"><b id="s-shape"></b><b id="s-spin"></b></div>
       </div>
       <div id="ring" hidden><i></i><b></b></div>
+      <button id="b-pause" class="panel" data-do="pause" aria-label="Pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg></button>
+      <button id="b-back" class="panel" data-do="back-off">Back</button>
     </div>
     <div id="line" aria-live="polite"></div>
     <div id="toast" aria-live="polite"></div>

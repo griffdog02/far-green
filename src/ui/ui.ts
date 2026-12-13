@@ -8,6 +8,16 @@ import { shotType } from '../sim/shots';
 import { bossCard, scorecard } from './scorecard';
 import type { CourseDef } from '../sim/types';
 import { dist, persist, save, type Settings } from '../store';
+import { touch } from '../device';
+import { dailyChallenge, dateKey, formatScorecard, MARK_GLYPH, MARK_LABEL, msUntilNextDaily, scoreLine, streakFrom } from '../sim/daily';
+import { canPlayCourse, grantFullPass, grantPlanet, ownsFullPass, ownsPlanet, PREVIEW_STORE, PRICES, revokeAll } from '../entitlements';
+import { leaderboard } from '../net/leaderboard';
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const clockText = (ms: number) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m ${String(s % 60).padStart(2, '0')}s`; };
+const doneDays = () => Object.entries(save.daily).filter(([, r]) => r.status === 'done').map(([k]) => k);
+const streakNow = () => streakFrom(doneDays(), dateKey());
+const gravity = (g: number) => `${(g / 9.81).toFixed(2)} g`;
 
 /** Shown on the title screen, so it is easy to tell which build is live. Keep in step with package.json. */
 const VERSION = '0.4.0';
@@ -31,6 +41,7 @@ export interface Actions {
   start(course: string, golfer: string, boss: boolean): void; faceBoss(): void;
   club(step: number): void; type(id: ShotTypeId): void; strike(spin: number, shape: number): void; address(): void; survey(): void; board(): void; glimpse(): void; mulligan(): void;
   resume(): void; quit(): void; next(): void; settings(): void; sound(): void;
+  daily(): void; practice(): void; pause(): void; back(): void;
 }
 
 const SETTINGS: { key: keyof Settings; label: string; note: string; options?: [string, string][]; range?: [number, number, number] }[] = [
@@ -39,6 +50,7 @@ const SETTINGS: { key: keyof Settings; label: string; note: string; options?: [s
   { key: 'assist', label: 'Shot preview', note: 'Partial leaves out wind, vents, bounce and roll. Full shows the finished shot.', options: [['minimal', 'Minimal'], ['partial', 'Partial'], ['full', 'Full']] },
   { key: 'mulligans', label: 'Mulligans', note: 'Take a shot back as if it never happened.', options: [['off', 'Off'], ['hole', 'One per hole'], ['on', 'Unlimited']] },
   { key: 'gimmes', label: 'Gimmes', note: 'Balls left within 3 feet of the cup are holed for one more stroke.', options: [['true', 'On'], ['false', 'Off']] },
+  { key: 'flight', label: 'Between shots', note: 'Auto jumps to your ball after each shot. Manual lets you fly the ship there with the keyboard.', options: [['auto', 'Auto'], ['manual', 'Manual flight']] },
   { key: 'transit', label: 'Between holes', note: 'Race the host to the next tee for a Glimpse, or go straight there.', options: [['race', 'Race'], ['skip', 'Skip']] },
   { key: 'quality', label: 'Graphics', note: 'Terrain detail changes on the next hole.', options: [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']] },
   { key: 'units', label: 'Distance', note: '', options: [['m', 'Metres'], ['yd', 'Yards']] },
@@ -56,7 +68,14 @@ const CONTROLS: [string, [string, string][]][] = [
   ['Any time', [['Hold F', 'Speed up the ball in flight'], ['Drag, wheel', 'Turn and zoom the camera while the ball flies'], ['Esc', 'Back, or pause']]],
 ];
 
+const CONTROLS_TOUCH: [string, [string, string][]][] = [
+  ['Aim', [['Drag', 'Sideways to aim, up and down to move the target closer or further'], ['− and +', 'Change club, or putt length'], ['Shot types', 'Tap one above the club'], ['Strike pad', 'Drag the dot for topspin, backspin, draw or fade. Double-tap to centre'], ['Survey', 'See the landing area, then the pin. Drag to place the target anywhere'], ['Glimpse', 'See where a perfect strike comes to rest. One per hole']]],
+  ['Swing', [['Address ball', 'Step up and get set'], ['Touch and hold', 'Anywhere on the screen to start the swing'], ['Pull down', 'Backswing. Further is more power'], ['Push up', 'Swing through the line, quick and straight'], ['Back', 'Step away without hitting']]],
+  ['Between shots', [['Automatic', 'Once the ball stops you jump straight to it'], ['Drag', 'Look around while the ball flies'], ['Pause', 'The button at the top right']]],
+];
+
 export class UI {
+  private countdown = 0;
   private screen = '';
   private padDrag = false;
   private lineTimer = 0;
@@ -94,8 +113,21 @@ export class UI {
     switch (what) {
       case 'planets': this.planets(v || this.pick.planet); break;
       case 'title': this.title(); this.act.home(); break;
-      case 'course': this.pick.course = v; this.pick.boss = false; this.golfers(); break;
-      case 'boss-pick': this.pick.course = save.boss[v]?.via ?? COURSES.find((c) => c.planet === v)!.id; this.pick.boss = true; this.golfers(); break;
+      case 'course': if (!canPlayCourse(v)) { this.offer(COURSES.find((c) => c.id === v)!.planet); break; } this.pick.course = v; this.pick.boss = false; this.closeModal(); this.golfers(); break;
+      case 'daily': this.act.daily(); break;
+      case 'daily-result': this.dailyComplete(dateKey(), false); break;
+      case 'practice': this.act.practice(); break;
+      case 'home': this.act.quit(); break;
+      case 'pause': this.act.pause(); break;
+      case 'back-off': this.act.back(); break;
+      case 'account': this.account(); break;
+      case 'offer': this.offer(v); break;
+      case 'unlock': this.unlock(v); break;
+      case 'revoke': revokeAll(); this.account(); this.refresh(); break;
+      case 'copy-card': void this.copyCard(); break;
+      case 'share-card': void this.shareCard(); break;
+      case 'dc-tab': document.querySelectorAll<HTMLElement>('.dc [data-tab]').forEach((s) => { s.hidden = s.dataset.tab !== v; }); document.querySelectorAll<HTMLElement>('.dc .tabs button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === v))); break;
+      case 'boss-pick': if (!ownsPlanet(v)) { this.offer(v); break; } this.pick.course = save.boss[v]?.via ?? COURSES.find((c) => c.planet === v)!.id; this.pick.boss = true; this.golfers(); break;
       case 'boss': this.act.faceBoss(); break;
       case 'golfer': this.pick.golfer = v; this.golfers(); break;
       case 'launch': save.golfer = this.pick.golfer; persist(); this.act.start(this.pick.course, this.pick.golfer, this.pick.boss); break;
@@ -129,6 +161,12 @@ export class UI {
     s.hidden = !html;
     this.screen = name;
     s.querySelector<HTMLElement>('.main')?.focus({ preventScroll: true });
+    clearInterval(this.countdown);
+    if (s.querySelector('[data-countdown]')) {
+      const tick = () => s.querySelectorAll<HTMLElement>('[data-countdown]').forEach((e) => { e.textContent = clockText(msUntilNextDaily()); });
+      tick();
+      this.countdown = window.setInterval(tick, 1000);
+    }
   }
   get open() { return this.screen !== ''; }
   get choosingPlanet() { return this.screen === 'planet-screen' ? this.pick.planet : null; }
@@ -136,18 +174,33 @@ export class UI {
   pickPlanet(id: string) { if (id !== this.pick.planet) { this.act.sound(); this.planets(id); } }
   clear() { this.show('', ''); }
 
+  /** The landing screen: today's hole first, everything else second. */
   title() {
+    const k = dateKey(), ch = dailyChallenge(k), rec = save.daily[k], streak = streakNow();
+    const date = new Date(k + 'T12:00:00Z').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const done = rec?.status === 'done', playing = rec?.status === 'playing' && rec.log.length > 0;
     this.show(`
-      <div class="title">
-        <h1>FAR<br>GREEN</h1>
-        <p>Two planets. Four courses. Two things waiting at the end of them. Someone has been keeping the grass cut.</p>
-        <nav>
-          <button class="main go" data-do="planets">Play</button>
-          <button data-do="controls">Controls</button>
-          <button data-do="settings">Settings</button>
+      <div class="daily-home">
+        <div class="brand"><h1>FAR<br>GREEN</h1><p class="tag">One hole a day, on a planet that should be empty.</p></div>
+        <section class="today" aria-label="Today's daily hole">
+          <header><span class="kicker">Daily #${ch.dayNumber}</span><span class="date">${date}</span></header>
+          <h2>${ch.planet.name}</h2>
+          <div class="badges"><span>${gravity(ch.planet.gravity)}</span><span>${ch.planet.quirk}</span></div>
+          <p class="hole"><strong>${ch.holeIndex + 1}. ${ch.hole.name}</strong><span>${ch.course.name} · Par ${ch.par}</span></p>
+          <p class="twist">${ch.course.twist}</p>
+          ${done ? `<p class="mine">Today: <strong>${scoreLine(rec.strokes!, rec.par!, rec.pickedUp)}</strong> <span class="bar">${rec.marks?.map((m) => MARK_GLYPH[m]).join('') ?? ''}</span></p>` : playing ? `<p class="mine">In progress: stroke ${rec.log.length + 1}. Your first attempt is the one that counts.</p>` : ''}
+          <div class="meta"><span>Streak <b>${streak}</b></span><span>Next hole in <b data-countdown></b></span></div>
+          <div class="ctas">
+            <button class="main go play" data-do="${done ? 'daily-result' : 'daily'}">${done ? 'Today’s result' : playing ? 'Resume daily' : 'Play daily'}</button>
+            ${done ? '<button data-do="practice">Practice</button>' : ''}
+          </div>
+        </section>
+        <nav class="more">
+          <button data-do="planets">Planets</button><button data-do="account">Account</button>
+          <button data-do="controls">Controls</button><button data-do="settings">Settings</button>
         </nav>
       </div>
-      <span class="version">Version ${VERSION}</span>`, 'title-screen');
+      <span class="version">Version ${VERSION}</span>`, 'title-screen daily-screen');
   }
 
   planets(id: string) {
@@ -166,12 +219,13 @@ export class UI {
           <div><dt>Air density</dt><dd>${p.density}× Earth</dd></div>
           <div><dt>Driver carry</dt><dd>${dist(p.driverCarry)}</dd></div>
         </dl>
+        <p class="own ${ownsPlanet(id) ? 'yes' : ''}">${ownsPlanet(id) ? `Unlocked${ownsFullPass() ? ' with the Full Game Pass' : ''}. Every course, any time.` : `Locked. Today’s daily hole is free; unlock ${p.name} to play all of its courses.`}</p>
         <ul class="courses">${COURSES.filter((c) => c.planet === id).map((c, i) => {
-          const b = save.best[c.id];
-          return `<li><button class="${i ? '' : 'main'}" data-do="course" data-v="${c.id}">
+          const b = save.best[c.id], locked = !canPlayCourse(c.id);
+          return `<li class="${locked ? 'locked' : ''}"><button class="${i ? '' : 'main'}" data-do="course" data-v="${c.id}">
             <strong>${c.name}</strong><span class="twist">${c.twist}</span>
             <span class="detail">${c.twistDetail}</span>
-            <span class="meta">3 holes, par ${coursePar(c)}. ${c.host.name} holds ${hostScore(c)}.${b ? ` Your best is ${b.score}${b.beat ? ', host beaten' : ''}.` : ''}</span>
+            <span class="meta">${locked ? `<b class="lock">Locked</b> · ` : ''}3 holes, par ${coursePar(c)}. ${c.host.name} holds ${hostScore(c)}.${b ? ` Your best is ${b.score}${b.beat ? ', host beaten' : ''}.` : ''}</span>
           </button></li>`;
         }).join('')}${save.boss[id]?.open ? (() => {
           const b = bossFor(id), s = save.boss[id];
@@ -181,6 +235,7 @@ export class UI {
             <span class="meta">1 hole, par ${b.hole.par}.${s.score ? ` Your best is ${s.score}.` : ' Not yet beaten.'}</span>
           </button></li>`;
         })() : ''}</ul>
+        ${ownsPlanet(id) ? '' : `<button class="go unlock" data-do="offer" data-v="${id}">Unlock ${p.name} · ${PRICES.planet}</button>`}
       </div>
       <button class="travel" data-do="planets" data-v="${other.id}">Set course for ${other.name}</button>`, 'planet-screen');
   }
@@ -220,7 +275,7 @@ export class UI {
   settings() {
     const s = save.settings as unknown as Record<string, unknown>;
     const scroll = $('.sheet')?.scrollTop ?? 0;
-    this.modal(`<h2>Settings</h2>${SETTINGS.map((o) => `
+    this.modal(`<h2>Settings</h2>${SETTINGS.filter((o) => !(touch && (o.key === 'flight' || o.key === 'transit' || o.key === 'sensitivity'))).map((o) => `
       <div class="row"><div><strong>${o.label}</strong>${o.note ? `<p>${o.note}</p>` : ''}</div>
       ${o.options
         ? `<div class="seg" role="group" aria-label="${o.label}">${o.options.map(([v, l]) => `<button data-do="set" data-v="${o.key}=${v}" aria-pressed="${String(s[o.key]) === v}">${l}</button>`).join('')}</div>`
@@ -231,13 +286,14 @@ export class UI {
   }
 
   controls() {
-    this.modal(`<h2>Controls</h2><div class="keys">${CONTROLS.map(([h, rows]) => `<section><h3>${h}</h3><dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl></section>`).join('')}</div><button class="main go" data-do="close">Done</button>`);
+    this.modal(`<h2>Controls${touch ? ' · touch' : ''}</h2><div class="keys">${(touch ? CONTROLS_TOUCH : CONTROLS).map(([h, rows]) => `<section><h3>${h}</h3><dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl></section>`).join('')}</div><button class="main go" data-do="close">Done</button>`);
   }
 
-  pause() {
+  pause(mode = 'course') {
+    const leave = mode === 'daily' ? 'Leave. Progress is saved' : mode === 'practice' ? 'End practice' : 'Abandon round';
     this.show(`<div class="center"><h2>Paused</h2><nav>
       <button class="main go" data-do="resume">Resume</button><button data-do="controls">Controls</button>
-      <button data-do="settings">Settings</button><button data-do="quit">Abandon round</button></nav></div>`, 'pause-screen');
+      <button data-do="settings">Settings</button><button data-do="quit">${leave}</button></nav></div>`, 'pause-screen');
   }
 
   /** The course's holes and their total, then the boss in a column of its own when it is part of the round. */
@@ -349,6 +405,128 @@ export class UI {
     $('#b-mull').hidden = !h.mulligan;
   }
   plan(p: number | null) { const m = $('#plan'); m.hidden = p === null; if (p !== null) m.style.left = `${(p / 1.08) * 100}%`; }
+
+  private lastDaily = '';
+  private cardText = '';
+
+  /** Redraws whatever screen is showing after something changed underneath it, such as an unlock. */
+  private refresh() {
+    if (this.screen.includes('daily-done')) this.dailyComplete(this.lastDaily, false);
+    else if (this.screen === 'planet-screen') this.planets(this.pick.planet);
+    else if (this.screen.includes('daily-screen')) this.title();
+  }
+
+  /** The end of the daily hole: the official score, the card for the group chat, the board and the planet offer. */
+  dailyComplete(k: string, fresh: boolean) {
+    const rec = save.daily[k];
+    if (!rec || rec.status !== 'done') { this.title(); return; }
+    this.lastDaily = k;
+    const ch = dailyChallenge(k), strokes = rec.strokes!, par = rec.par!, marks = rec.marks ?? [], streak = streakFrom(doneDays(), k);
+    this.cardText = formatScorecard({ dayNumber: ch.dayNumber, planet: ch.planet.name, hole: ch.hole.name, par, strokes, marks, streak, pickedUp: rec.pickedUp });
+    const [name, diff] = scoreLine(strokes, par, rec.pickedUp).split(' (');
+    const p = ch.planet, courses = COURSES.filter((c) => c.planet === p.id), holes = courses.reduce((a, c) => a + c.holes.length, 0), boss = bossFor(p.id);
+    const owned = ownsPlanet(p.id);
+    const offer = owned ? `
+      <section class="offer owned"><span class="kicker">${p.name} unlocked</span><h3>Play the rest of ${p.name}</h3>
+        <div class="course-btns">${courses.map((c) => `<button data-do="course" data-v="${c.id}"><strong>${c.name}</strong><span>${c.twist}</span></button>`).join('')}</div></section>` : `
+      <section class="offer"><span class="kicker">Planet unlock</span>
+        <h3>Unlock all of ${p.name}</h3>
+        <p>Every course on ${p.name}. Play any time, on any device, with your scores and progress saved.</p>
+        <ul><li>${courses.length} courses · ${holes} holes, plus the boss, ${boss.name}</li><li>Unlimited replays and practice</li><li>Progress and bests synced across devices</li></ul>
+        <button class="go buy" data-do="offer" data-v="${p.id}">Unlock ${p.name} · ${PRICES.planet}</button>
+        <p class="pass"><strong>Full Game Pass</strong> Every planet, now and later. ${PRICES.full}. <button class="link" data-do="offer" data-v="full">See the pass</button></p>
+      </section>`;
+    this.show(`<div class="dc"><div class="dc-panel">
+      <header><span class="kicker">Daily #${ch.dayNumber} · ${fresh ? 'Complete' : 'Today’s result'}</span>
+        <h2>${name}</h2><p class="lead">${rec.pickedUp ? 'Picked up' : `${strokes} ${strokes === 1 ? 'stroke' : 'strokes'}`} · ${diff.replace(')', '')} · par ${par}</p>
+        <p class="where">${p.name} · ${ch.course.name} · ${ch.holeIndex + 1}. ${ch.hole.name}</p></header>
+      <ol class="strokes">${marks.map((m) => `<li title="${MARK_LABEL[m]}"><i>${MARK_GLYPH[m]}</i><span>${MARK_LABEL[m]}</span></li>`).join('')}</ol>
+      <dl class="dc-stats"><div><dt>Streak</dt><dd>${streak} ${streak === 1 ? 'day' : 'days'}</dd></div><div><dt>Next hole</dt><dd data-countdown></dd></div><div><dt>Days played</dt><dd>${doneDays().length}</dd></div></dl>
+      <div class="tabs" role="group" aria-label="Result"><button data-do="dc-tab" data-v="card" aria-pressed="true">Scorecard</button><button data-do="dc-tab" data-v="board" aria-pressed="false">Leaderboard</button></div>
+      <section data-tab="card" class="share">
+        <pre aria-label="Scorecard text">${esc(this.cardText)}</pre>
+        <div class="row-btns"><button class="main go" data-do="copy-card" id="copy-card">Copy scorecard</button>${typeof navigator.share === 'function' ? '<button data-do="share-card">Share</button>' : ''}</div>
+        <p class="hint">Paste it in the group chat. Friends who play today land on the same hole.</p>
+      </section>
+      <section data-tab="board" class="board" hidden><ol id="dc-board"><li class="muted">Loading…</li></ol>
+        <p class="hint"><strong>Friend leagues</strong> Start a league, drop its link in your group chat, and everyone who joins shows up here each day, ranked by strokes and verified by replaying every shot. Arrives with accounts.</p>
+        <button disabled>Create a league · soon</button>
+      </section>
+      ${offer}
+      <nav class="row-btns end"><button data-do="practice">Practice this hole</button><button data-do="home">Home</button></nav>
+    </div></div>`, 'daily-done-screen');
+    void leaderboard.board(k).then((b) => {
+      const el = document.querySelector('#dc-board');
+      if (!el) return;
+      el.innerHTML = b.entries.length ? b.entries.map((e, i) => `<li class="${e.you ? 'you' : ''}"><b>${i + 1}</b><span>${esc(e.name)}${e.you ? ' · you' : ''}</span><span class="bar">${e.marks.map((m) => MARK_GLYPH[m]).join('')}</span><strong>${e.strokes}</strong></li>`).join('')
+        + (leaderboard.online ? '' : '<li class="muted">Only your score so far. Global and friend boards go live with sync.</li>') : '<li class="muted">No scores yet</li>';
+    });
+  }
+
+  private async copyCard() {
+    const text = this.cardText, b = document.querySelector<HTMLButtonElement>('#copy-card');
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch {
+      // Older browsers and plain-http LAN testing have no async clipboard.
+      const t = document.createElement('textarea');
+      t.value = text; t.style.position = 'fixed'; t.style.opacity = '0';
+      document.body.appendChild(t); t.select();
+      try { ok = document.execCommand('copy'); } catch { ok = false; }
+      t.remove();
+    }
+    if (b) { b.textContent = ok ? 'Copied!' : 'Select the text to copy'; setTimeout(() => { b.textContent = 'Copy scorecard'; }, 1800); }
+  }
+
+  private async shareCard() {
+    try { await navigator.share({ text: this.cardText }); } catch { /* Dismissed. */ }
+  }
+
+  practiceDone(r: Round, name: string, k: string) {
+    const rec = save.daily[k], me = r.players[0].strokes;
+    this.show(`<div class="lower"><span class="kicker">Practice</span><h2>${name}</h2><p class="lead">${me} on a par ${r.def.par}, ${toPar(me - r.def.par)}.${rec?.status === 'done' ? ` Your official score stays ${scoreLine(rec.strokes!, rec.par!, rec.pickedUp)}.` : ''}</p>
+      <nav class="row-btns"><button class="main go" data-do="practice">Again</button>${rec?.status === 'done' ? '<button data-do="daily-result">Today’s result</button>' : ''}<button data-do="home">Home</button></nav></div>`, 'hole-screen');
+  }
+
+  /** Guest profile now; the sign-in that syncs it arrives with the Worker. */
+  account() {
+    const days = doneDays().length, owned = ownsFullPass() ? 'Full Game Pass' : save.owned.planets.map((id) => planet(id).name).join(', ') || 'None yet';
+    this.modal(`<h2>Account</h2>
+      <p class="sub">Playing as a guest on this device. Your daily scores and streak are saved here.</p>
+      <label class="field"><span>Display name</span><input id="acct-name" maxlength="24" value="${esc(save.profile.name)}" autocomplete="nickname"></label>
+      <dl class="facts"><div><dt>Days played</dt><dd>${days}</dd></div><div><dt>Streak</dt><dd>${streakNow()}</dd></div><div><dt>Unlocked</dt><dd>${owned}</dd></div></dl>
+      <section class="signin"><h3>Sign in to sync</h3>
+        <ul class="perks"><li>Your streak, scores and unlocked planets on every device</li><li>Friend leagues for your group chats</li><li>Restore purchases anywhere</li></ul>
+        <div class="row-btns"><button disabled>Continue with email</button><button disabled>Continue with Google</button><button disabled>Continue with Apple</button></div>
+        <p class="sub">Coming soon. Guest progress carries over when you sign in.</p></section>
+      ${PREVIEW_STORE ? `<section class="dev"><h3>Preview store <em>developer preview</em></h3><p class="sub">No payments yet. These simulate purchases on this device only.</p>
+        <div class="row-btns">${PLANETS.map((q) => `<button data-do="unlock" data-v="${q.id}" ${ownsPlanet(q.id) ? 'disabled' : ''}>Unlock ${q.name}</button>`).join('')}<button data-do="unlock" data-v="full" ${ownsFullPass() ? 'disabled' : ''}>Full Game Pass</button><button data-do="revoke">Reset purchases</button></div></section>` : ''}
+      <button class="main go" data-do="close">Done</button>`);
+    const n = document.querySelector<HTMLInputElement>('#acct-name')!;
+    n.addEventListener('change', () => { const v = n.value.trim().slice(0, 24); if (v) { save.profile.name = v; persist(); } });
+  }
+
+  /** The checkout step. Stripe Checkout opens here in Phase 2; the preview build unlocks locally instead. */
+  offer(what: string) {
+    const full = what === 'full', p = full ? null : planet(what);
+    if (!full && !p) return;
+    const title = full ? 'Full Game Pass' : `Unlock ${p!.name}`;
+    const courses = full ? [] : COURSES.filter((c) => c.planet === p!.id);
+    this.modal(`<span class="kicker">${full ? 'Every planet' : 'Planet unlock'}</span><h2>${title}</h2>
+      <p class="sub">${full ? 'Every planet and course in Far Green, including every planet added later. One purchase, all devices.' : `All of ${p!.name}: ${courses.map((c) => c.name).join(' and ')}, and ${bossFor(p!.id).name}. Play any time, with progress saved across devices.`}</p>
+      <p class="price">${full ? PRICES.full : PRICES.planet} <span>one time · preview price</span></p>
+      <p class="sub">Secure checkout opens here once accounts and payments are live.${PREVIEW_STORE ? ' In this preview build you can unlock on this device to try the flow.' : ''}</p>
+      <div class="row-btns">${PREVIEW_STORE ? `<button class="main go" data-do="unlock" data-v="${what}">Preview: unlock now</button>` : '<button class="main go" disabled>Checkout · soon</button>'}<button data-do="close">Not now</button></div>
+      ${full ? '' : `<p class="sub pass">Or get the <button class="link" data-do="offer" data-v="full">Full Game Pass</button> for ${PRICES.full}.</p>`}`);
+  }
+
+  private unlock(what: string) {
+    if (!PREVIEW_STORE) return;
+    if (what === 'full') grantFullPass(); else grantPlanet(what);
+    const wasAccount = !!document.querySelector('#acct-name');
+    if (wasAccount) this.account(); else this.closeModal();
+    this.toast(what === 'full' ? 'Full Game Pass unlocked' : `${planet(what).name} unlocked`, 'Preview purchase, saved on this device', 2400);
+    this.refresh();
+  }
 
   pin(text: string) { $('#h-pin').textContent = text; }
 

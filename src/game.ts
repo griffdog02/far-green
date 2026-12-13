@@ -18,11 +18,17 @@ import type { LineKind } from './sim/types';
 import { dist, distAuto, persist, save } from './store';
 import { Swing, type Strike } from './swing';
 import { UI } from './ui/ui';
+import { dailyChallenge, dateKey, replayDaily } from './sim/daily';
+import { touch } from './device';
+import { leaderboard } from './net/leaderboard';
 
 type State = 'menu' | 'loading' | 'race' | 'intro' | 'aim' | 'swing' | 'flight' | 'settle' | 'fly' | 'done';
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const ease = (dt: number, k: number) => 1 - Math.exp(-dt * k);
-const key = (k: string, t: string) => `<span><kbd>${k}</kbd>${t}</span>`;
+/** A keyboard hint. Touch screens have no keyboard, so they get none. */
+const key = (k: string, t: string) => (touch ? '' : `<span><kbd>${k}</kbd>${t}</span>`);
+/** A hint for touch screens only. */
+const tap = (t: string) => (touch ? `<span>${t}</span>` : '');
 const UP = new THREE.Vector3(0, 1, 0);
 /** The softest swing that still counts as each shot type. Sets the short end of a club's range. */
 const MIN_POWER: Record<ShotTypeId, number> = { full: 0.45, punch: 0.45, pitch: 0.25, spinner: 0.35, chip: 0.15, flop: 0.3, splash: 0.25, putt: 0.04 };
@@ -40,6 +46,9 @@ export class Game {
   /** Seconds since the hole began. Vents breathe on this clock. */
   clock = 0;
   paused = false;
+  /** daily: today's official attempt. practice: today's hole again, unscored. course and boss: free play on an unlocked planet. */
+  mode: 'daily' | 'practice' | 'course' | 'boss' = 'course';
+  dailyKey = '';
 
   shot: ShotInput = { club: 'D', type: 'full', aim: 0, spin: 0, shape: 0, power: 1, face: 0, tempo: 0, shapeMode: 'execution', puttRange: 12, clock: 0 };
   private plan = 1;
@@ -95,6 +104,9 @@ export class Game {
       glimpse: () => this.useGlimpse(), mulligan: () => this.mulligan(),
       resume: () => this.setPaused(false), quit: () => this.quit(), next: () => void this.next(),
       settings: () => this.applySettings(), sound: () => { this.audio.unlock(); this.audio.tick(); },
+      daily: () => void this.startDaily(), practice: () => void this.startPractice(),
+      pause: () => { if (!this.paused && ['aim', 'swing', 'fly', 'flight', 'intro', 'race', 'settle'].includes(this.state)) { if (this.state === 'swing') this.backOff(); this.setPaused(true); } },
+      back: () => { if (this.state === 'swing') this.backOff(); },
     });
     this.swing.onStrike = (s) => this.strike(s);
     this.swing.onBack = () => this.audio.whoosh();
@@ -112,7 +124,8 @@ export class Game {
     this.world.reduceFx = s.reduceFx;
     this.audio.volumes(s.music, s.sfx);
     if (s.quality !== this.quality) { this.quality = s.quality; this.world.setQuality(s.quality); }
-    if (this.round) this.round.gimme = s.gimmes ? GIMME : 0;
+    if (this.round) this.round.gimme = s.gimmes || this.mode === 'daily' ? GIMME : 0;
+    document.querySelector<HTMLElement>('#hud')!.dataset.flight = this.autoFly ? 'auto' : 'manual';
     this.dirty = true;
   }
 
@@ -252,7 +265,11 @@ export class Game {
   // Round flow
 
   /** boss: play the planet's boss on its own, with the course's host looking on. */
+  /** After a shot, jump straight to the ball instead of flying the ship there. Always on touch screens. */
+  private get autoFly() { return touch || save.settings.flight !== 'manual'; }
+
   private async start(courseId: string, golferId: string, boss = false) {
+    this.mode = boss ? 'boss' : 'course';
     const c = course(courseId);
     this.round = new Round(c, planet(c.planet), [golfer(golferId)], boss ? [bossFor(c.planet).hole] : undefined);
     this.round.gimme = save.settings.gimmes ? GIMME : 0;
@@ -260,6 +277,36 @@ export class Game {
     this.signal = 0;
     await this.load(true);
   }
+
+  /** Today's hole. The first attempt is official: it resumes from its saved stroke log and cannot be restarted. */
+  private async startDaily() {
+    const k = dateKey(), ch = dailyChallenge(k), rec = save.daily[k];
+    if (rec?.status === 'done') { this.ui.dailyComplete(k, false); return; }
+    this.mode = 'daily';
+    this.dailyKey = k;
+    const r = new Round(ch.course, ch.planet, [golfer(rec?.golfer ?? save.golfer)], [ch.hole]);
+    r.gimme = GIMME;
+    if (rec?.status === 'playing') for (const i of rec.log) { if (r.player.done) break; r.play(i); }
+    this.round = r;
+    this.glimpse.bank = 0;
+    this.signal = 0;
+    await this.load(true);
+  }
+
+  /** Today's hole again, as often as you like. Nothing is recorded. */
+  private async startPractice() {
+    this.ui.closeModal();
+    const k = this.dailyKey || dateKey(), ch = dailyChallenge(k);
+    this.mode = 'practice';
+    this.dailyKey = k;
+    this.round = new Round(ch.course, ch.planet, [golfer(save.daily[k]?.golfer ?? save.golfer)], [ch.hole]);
+    this.round.gimme = save.settings.gimmes ? GIMME : 0;
+    this.glimpse.bank = 0;
+    this.signal = 0;
+    await this.load(true);
+  }
+
+  private get dailyLabel() { return this.mode === 'daily' ? `Daily #${dailyChallenge(this.dailyKey).dayNumber}` : 'Practice'; }
 
   private async load(far: boolean) {
     const r = this.round!, w = this.world;
@@ -269,7 +316,7 @@ export class Game {
     this.ui.prompt('');
     this.ui.hush();
     this.audio.warp();
-    this.ui.transit(r.def.name, r.boss ? `${r.planet.name}. Boss battle, par ${r.def.par}` : `${r.planet.name}. ${r.course.name}, hole ${r.hole + 1} of ${r.holes.length}`);
+    this.ui.transit(r.def.name, r.boss ? `${r.planet.name}. Boss battle, par ${r.def.par}` : this.mode === 'daily' || this.mode === 'practice' ? `${this.dailyLabel}. ${r.planet.name} · ${r.course.name}, hole ${r.course.holes.indexOf(r.def) + 1}` : `${r.planet.name}. ${r.course.name}, hole ${r.hole + 1} of ${r.holes.length}`);
     this.gun?.dispose();
     this.gun = null;
     const t0 = performance.now(), span = far ? 900 : 500;
@@ -307,13 +354,21 @@ export class Game {
     this.setup();
     this.ui.transit('', '');
     const leg = RUNS[r.course.id]?.legs[r.hole - 1];
-    if (!far && leg && save.settings.transit === 'race') this.beginRace(leg);
+    if (this.mode === 'daily' || this.mode === 'practice') {
+      // Straight to the ball: no flyover, no race. A resumed daily picks up where its log left off.
+      const p = r.player.pos;
+      if (r.player.strokes) w.setBall(p.x, r.field.height(p.x, p.z) + 0.0213, p.z);
+      const last = r.log[r.log.length - 1];
+      if (last) this.clock = last.input.clock + 1;
+      this.toAim();
+      if (!this.ui.modalOpen) this.ui.say(r.course.host.name, r.def.intro, 6000);
+    } else if (!far && leg && save.settings.transit === 'race' && !touch) this.beginRace(leg);
     else {
       this.state = 'intro';
       this.t = 0;
       this.introCam(0);
       this.ui.say(r.course.host.name, r.def.intro, 0);
-      this.ui.prompt(key('Space', 'Skip to the tee'));
+      this.ui.prompt(key('Space', 'Skip to the tee') + tap('Tap to skip to the tee'));
     }
     void this.tween(700, (k) => { w.warp = 1 - k; });
   }
@@ -439,7 +494,7 @@ export class Game {
     this.state = 'intro';
     this.t = 8.5;
     this.ui.mode('none');
-    this.ui.prompt(key('Space', 'Step up to the ball'));
+    this.ui.prompt(key('Space', 'Step up to the ball') + tap('Tap to step up to the ball'));
     const said = !!this.leg && this.raceOver > 0;
     setTimeout(() => { if (this.round === r && r.hole === hole && this.state === 'intro') this.ui.say(r.course.host.name, r.def.intro, 0); }, said ? 5200 : 300);
     this.leg = null;
@@ -583,6 +638,7 @@ export class Game {
 
   private canMulligan() {
     const m = save.settings.mulligans, r = this.round;
+    if (this.mode === 'daily') return false;
     if (!r || m === 'off' || (m === 'hole' && this.mullUsed) || !r.canUndo || !this.lastSetup) return false;
     if (this.outcome?.finished && this.state !== 'aim') return false;
     return ['aim', 'flight', 'settle', 'fly'].includes(this.state);
@@ -688,6 +744,10 @@ export class Game {
     this.strokeBall.copy(from);
     this.shownHp = r.boss ? [...r.hp] : null;
     this.outcome = r.play(this.shot);
+    if (this.mode === 'daily') {
+      save.daily[this.dailyKey] = { status: 'playing', golfer: p.golfer.id, log: r.log.map((s) => ({ ...s.input })) };
+      persist();
+    }
     this.events = [...this.outcome.result.events];
     const pure = Math.abs(s.face) < 0.1 && Math.abs(s.tempo) < 0.13 && s.power <= 1.005;
     this.state = 'flight';
@@ -743,7 +803,14 @@ export class Game {
     const y = r.field.height(p.pos.x, p.pos.z) + 0.0213;
     this.world.setBall(p.pos.x, y, p.pos.z);
     const moved = Math.hypot(p.pos.x - this.strokeBall.x, p.pos.z - this.strokeBall.z);
-    if (moved > 42 * r.planet.scale) this.startFlight(true); else this.toAim();
+    const far = moved > 42 * r.planet.scale;
+    if (far && !this.autoFly) { this.startFlight(true); return; }
+    if (far) {
+      // Auto flight: a short warp straight to the ball, so a hole can be finished without the keyboard.
+      this.audio.warp();
+      void this.tween(520, (k) => { this.world.warp = Math.sin(k * Math.PI) * 0.45; });
+    }
+    this.toAim();
   }
 
   private finishHole() {
@@ -754,6 +821,8 @@ export class Game {
     this.world.setTarget(0, 0, 1, 0);
     this.ui.mode('none');
     this.ui.hush();
+    if (this.mode === 'daily') { this.recordDaily(); return; }
+    if (this.mode === 'practice') { this.ui.practiceDone(r, this.outcome!.pickedUp ? 'Picked up' : scoreName(r.player.strokes, r.def.par), this.dailyKey); return; }
     const b = this.bossDef;
     if (b) {
       const lost = this.outcome!.pickedUp;
@@ -762,6 +831,17 @@ export class Game {
     }
     const name = this.outcome!.pickedUp ? 'Picked up' : scoreName(r.player.strokes, r.def.par);
     this.ui.holeDone(r, name, this.line(d < 0 ? 'under' : d === 0 ? 'par' : 'over'));
+  }
+
+  /** Locks in the official daily score. The log is replayed exactly as the server will replay it. */
+  private recordDaily() {
+    const r = this.round!, k = this.dailyKey, log = r.log.map((s) => ({ ...s.input })), g = r.player.golfer.id;
+    const v = replayDaily({ dateKey: k, golfer: g, log });
+    if (!v.ok) console.warn('Daily replay disagreed with the game:', v.reason);
+    save.daily[k] = { status: 'done', golfer: g, log, strokes: v.ok ? v.strokes : r.player.strokes, par: r.def.par, marks: v.marks, pickedUp: v.pickedUp, at: Date.now() };
+    persist();
+    void leaderboard.submit({ dateKey: k, golfer: g, log }, save.profile.name);
+    setTimeout(() => { if (this.state === 'done' && this.mode === 'daily') this.ui.dailyComplete(k, true); }, 700);
   }
 
   private async next() {
@@ -794,7 +874,8 @@ export class Game {
   }
 
   private quit() {
-    const id = this.round?.course.planet ?? 'vitrine';
+    const id = this.round?.course.planet ?? 'vitrine', daily = this.mode === 'daily' || this.mode === 'practice' || !this.round;
+    this.mode = 'course';
     this.paused = false;
     this.swing.disarm();
     this.race?.dispose(); this.race = null;
@@ -806,14 +887,14 @@ export class Game {
     this.ui.mode('none'); this.ui.prompt(''); this.ui.hush();
     this.world.showMap = true;
     this.world.trip = 0;
-    this.ui.planets(id);
+    if (daily) { this.ui.title(); this.world.map.show('title'); } else this.ui.planets(id);
   }
 
   private setPaused(v: boolean) {
     this.paused = v;
     this.keys.clear();
     this.drag = null;
-    if (v) this.ui.pause(); else this.ui.clear();
+    if (v) this.ui.pause(this.mode); else this.ui.clear();
   }
 
   // Presentation
@@ -837,7 +918,7 @@ export class Game {
     const done = played.reduce((a, _, i) => a + r.players[0].card[i], 0) - played.reduce((a, h) => a + h.par, 0);
     const look = this.state === 'fly' ? -this.world.ship.yaw : s.aim;
     this.ui.hud({
-      hole: r.boss ? r.def.name : `${r.hole + 1}. ${r.def.name}`, course: r.boss ? 'Boss battle' : r.course.name, par: r.def.par, stroke: p.strokes + 1, score: played.length ? `Round ${toPar(done)}` : '',
+      hole: r.boss ? r.def.name : `${r.course.holes.indexOf(r.def) + 1}. ${r.def.name}`, course: r.boss ? 'Boss battle' : this.mode === 'daily' || this.mode === 'practice' ? this.dailyLabel : r.course.name, par: r.def.par, stroke: p.strokes + 1, score: played.length ? `Round ${toPar(done)}` : '',
       pin: distAuto(d), rise: Math.abs(rise) < 0.05 ? 'Level' : `${dist(Math.abs(rise), Math.abs(rise) < 10 ? 1 : 0)} ${rise > 0 ? 'up' : 'down'}`,
       windSpeed: `${f.wind.speed} m/s`, windAngle: r.def.wind[1] - look / DEG, gravity: `${(r.planet.gravity / 9.81).toFixed(2)} g`,
       lie: r.planet.surfaces[p.lie].label, club: s.club, clubName: putt ? 'Putter' : club(s.club).name,
@@ -901,7 +982,7 @@ export class Game {
       const h = w.host!.root.position;
       cam.position.lerp(V(h.x - 3.6, h.y + 1.75, h.z + 4.2), ease(dt, 1.6));
       this.camAim.lerp(V(h.x - 0.3, h.y + 1.45, h.z), ease(dt, 2));
-      if (this.t > T + 1.5) this.ui.prompt(key('Space', 'Step up to the ball'));
+      if (this.t > T + 1.5) this.ui.prompt(key('Space', 'Step up to the ball') + tap('Tap to step up to the ball'));
     }
     cam.lookAt(this.camAim);
     w.setFocus(this.camAim.x, this.camAim.y, this.camAim.z);
@@ -1080,7 +1161,7 @@ export class Game {
           const c = w.ballAt.clone().project(w.camera), ring = document.querySelector<HTMLElement>('#ring')!;
           ring.style.left = `${(c.x * 0.5 + 0.5) * 100}%`; ring.style.top = `${(-c.y * 0.5 + 0.5) * 100}%`;
           this.ui.prompt(this.swing.mode === 'mouse'
-            ? (this.swing.phase === 'ready' ? `<span>Hold the left button, pull down, then push up through the line</span>${key('Esc', 'Back')}` : '')
+            ? (this.swing.phase === 'ready' ? `<span>${touch ? 'Touch and hold, pull down, then push up through the line' : 'Hold the left button, pull down, then push up through the line'}</span>${key('Esc', 'Back')}` : '')
             : this.swing.phase === 'ready' ? `${key('Space', 'Hold to charge')}${key('Esc', 'Back')}` : this.swing.phase === 'ring' ? key('Space', 'Strike as the ring closes') : '');
           break;
         }

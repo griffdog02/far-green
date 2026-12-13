@@ -58,6 +58,8 @@ export class Game {
   private orbit = { yaw: 0, pitch: 0, zoom: 1 };
   private surveyAnchor: THREE.Vector3 | null = null;
   private glimpse = { free: 1, bank: 0, on: false };
+  /** Glimpses used on the official daily run so far. */
+  private dailyGlimpses = 0;
   private signal = 0;
   private mullUsed = false;
   private lastSetup: { shot: ShotInput; planDist: number } | null = null;
@@ -136,9 +138,40 @@ export class Game {
     return this.world.map.pick(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   }
 
+  private mapDrag: { id: number; x: number; y: number; x0: number; y0: number; moved: boolean; t: number } | null = null;
+
+  /** The orbit view is showing its planets: the home screen or the planet chart. Not the golfer select, not menus. */
+  private mapSpinAllowed() {
+    const s = this.ui.screenName;
+    return s === '' || s.includes('daily-screen') || s.includes('planet-screen');
+  }
+
+  private dragMap(e: PointerEvent) {
+    const d = this.mapDrag!;
+    if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 6) return;
+    d.moved = true;
+    const dt = Math.max(1, e.timeStamp - d.t) / 1000;
+    this.world.map.spinBy(e.clientX - d.x, e.clientY - d.y, dt);
+    d.x = e.clientX; d.y = e.clientY; d.t = e.timeStamp;
+  }
+
   private bindInput(canvas: HTMLCanvasElement) {
+    // Belt and braces against selection and the long-press callout while a finger or mouse is held on the game.
+    for (const t of ['selectstart', 'dragstart', 'gesturestart']) document.addEventListener(t, (e) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.closest?.('input, textarea, .share pre'))) return;
+      e.preventDefault();
+    });
+    document.addEventListener('contextmenu', (e) => { const el = e.target as HTMLElement | null; if (!el?.closest?.('input, textarea, .share pre')) e.preventDefault(); });
+    canvas.addEventListener('touchstart', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
     canvas.addEventListener('pointerdown', (e) => {
+      if (e.cancelable && e.pointerType !== 'touch') e.preventDefault();
       this.audio.unlock();
+      if (this.world.showMap && e.button === 0 && this.mapSpinAllowed()) {
+        this.mapDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, moved: false, t: e.timeStamp };
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
       if (this.ui.choosingPlanet && e.button === 0) {
         const id = this.planetAt(canvas, e);
         if (id) this.ui.pickPlanet(id);
@@ -159,6 +192,7 @@ export class Game {
       }
     });
     canvas.addEventListener('pointermove', (e) => {
+      if (this.mapDrag && e.pointerId === this.mapDrag.id && this.world.showMap) { this.dragMap(e); return; }
       if (this.ui.choosingPlanet) {
         const id = this.planetAt(canvas, e);
         canvas.style.cursor = id && id !== this.ui.choosingPlanet ? 'pointer' : '';
@@ -184,7 +218,18 @@ export class Game {
       this.planDist *= Math.exp(-dy * 0.004 * fine);
       this.replan();
     });
-    const end = () => { this.drag = null; if (this.state === 'swing') this.swing.up(); };
+    const end = (e: PointerEvent) => {
+      if (this.mapDrag && e.pointerId === this.mapDrag.id) {
+        const d = this.mapDrag; this.mapDrag = null;
+        if (!d.moved && this.ui.choosingPlanet && e.type === 'pointerup') {
+          const id = this.planetAt(canvas, e);
+          if (id) this.ui.pickPlanet(id);
+        }
+        this.world.map.releaseSpin();
+        return;
+      }
+      this.drag = null; if (this.state === 'swing') this.swing.up();
+    };
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -288,6 +333,7 @@ export class Game {
     r.gimme = GIMME;
     if (rec?.status === 'playing') for (const i of rec.log) { if (r.player.done) break; r.play(i); }
     this.round = r;
+    this.dailyGlimpses = rec?.glimpses ?? 0;
     this.glimpse.bank = 0;
     this.signal = 0;
     await this.load(true);
@@ -633,6 +679,13 @@ export class Game {
     else { this.ui.toast('No Glimpse left', 'Collect signal in flight or win a run between holes', 2200); return; }
     this.glimpse.on = true;
     this.audio.chime();
+    if (this.mode === 'daily') {
+      this.dailyGlimpses++;
+      const rec = save.daily[this.dailyKey];
+      if (!rec) save.daily[this.dailyKey] = { status: 'playing', golfer: this.round!.player.golfer.id, log: [], glimpses: this.dailyGlimpses };
+      else if (rec.status === 'playing') rec.glimpses = this.dailyGlimpses;
+      persist();
+    }
     this.dirty = true;
   }
 
@@ -745,7 +798,7 @@ export class Game {
     this.shownHp = r.boss ? [...r.hp] : null;
     this.outcome = r.play(this.shot);
     if (this.mode === 'daily') {
-      save.daily[this.dailyKey] = { status: 'playing', golfer: p.golfer.id, log: r.log.map((s) => ({ ...s.input })) };
+      save.daily[this.dailyKey] = { status: 'playing', golfer: p.golfer.id, log: r.log.map((s) => ({ ...s.input })), glimpses: this.dailyGlimpses };
       persist();
     }
     this.events = [...this.outcome.result.events];
@@ -838,7 +891,7 @@ export class Game {
     const r = this.round!, k = this.dailyKey, log = r.log.map((s) => ({ ...s.input })), g = r.player.golfer.id;
     const v = replayDaily({ dateKey: k, golfer: g, log });
     if (!v.ok) console.warn('Daily replay disagreed with the game:', v.reason);
-    save.daily[k] = { status: 'done', golfer: g, log, strokes: v.ok ? v.strokes : r.player.strokes, par: r.def.par, marks: v.marks, pickedUp: v.pickedUp, at: Date.now() };
+    save.daily[k] = { status: 'done', golfer: g, log, strokes: v.ok ? v.strokes : r.player.strokes, par: r.def.par, marks: v.marks, pickedUp: v.pickedUp, glimpses: this.dailyGlimpses, at: Date.now() };
     persist();
     void leaderboard.submit({ dateKey: k, golfer: g, log }, save.profile.name);
     setTimeout(() => { if (this.state === 'done' && this.mode === 'daily') this.ui.dailyComplete(k, true); }, 700);

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { clamp, lerp, smooth } from '../sim/math';
 import type { HeadShape } from '../sim/types';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { glow, std } from './atmo';
+import { glow, hook } from './atmo';
 
 export interface Section { z: number; w: number; h: number; y?: number; n?: number }
 
@@ -50,13 +50,35 @@ function elbow(a: THREE.Vector3, b: THREE.Vector3, l1: number, l2: number, pole:
   v3.copy(pole).addScaledVector(v2, -pole.dot(v2)).normalize();
   return out.copy(a).addScaledVector(v2, x).addScaledVector(v3, h);
 }
-const limb = (r0: number, r1: number) => new THREE.CylinderGeometry(r0, r1, 1, 14, 1);
+/** Hexagonal limb: six flat faces read as a clean, deliberate shape at any size, and cost a fraction of a round one. */
+const limb = (r0: number, r1: number) => new THREE.CylinderGeometry(r0, r1, 1, 6, 1);
+/** A box with its four long edges chamfered: an octagonal prism along z, w across x and h up y. */
+const cbox = (w: number, h: number, d: number, n = 3) => loft([{ z: -d / 2, w, h, n }, { z: d / 2, w, h, n }], 8);
+const gem = (r: number) => new THREE.IcosahedronGeometry(r, 0);
+
+/** Lit, flat-shaded and edged with a thin rim of light so the silhouette stays crisp against any ground. */
+function hard(o: THREE.MeshStandardMaterialParameters, rim: THREE.Color, k = 0.32) {
+  return hook(new THREE.MeshStandardMaterial({ flatShading: true, ...o }), 'figure-rim', (s) => {
+    s.uniforms.uRim = { value: rim.clone().multiplyScalar(k) };
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uRim;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance+=uRim*pow(1.-abs(dot(normalize(vViewPosition),normal)),3.);');
+  });
+}
 
 export interface FigureStyle { head: HeadShape; suit: string; accent: string; coat?: boolean; height?: number }
+
+/** Silhouette kit per helmet: what makes each golfer recognisable from behind, where the camera usually sees them. */
+type Kit = 'courier' | 'heavy' | 'cloak' | 'mono' | 'host';
+const KIT: Partial<Record<HeadShape, Kit>> = { visor: 'courier', slit: 'heavy', orb: 'cloak', mono: 'mono' };
 
 /**
  * A person in the third-person sense only. Local frame: feet at the origin, facing +x, with the target line towards -z.
  * `pose` drives the swing: 0 is address, positive is backswing, negative is follow-through, in radians.
+ *
+ * Styled as a hard-surface astro-golfer: faceted shell, chamfered plates, a single emissive visor line in the
+ * golfer's accent, and two-tone matte suit over obsidian armour. No surface texture at all, so it stays sharp on
+ * any screen.
  */
 export class Figure {
   readonly root = new THREE.Group();
@@ -77,9 +99,13 @@ export class Figure {
   private D = new THREE.Vector3();
 
   constructor(st: FigureStyle) {
-    const suit = std({ color: st.suit, roughness: 0.78 });
-    const dark = std({ color: '#14151a', roughness: 0.5, metalness: 0.3 });
-    const trim = std({ color: st.accent, roughness: 0.4, metalness: 0.4 });
+    const kit: Kit = st.coat ? 'host' : KIT[st.head] ?? 'courier';
+    const rim = new THREE.Color(st.accent).lerp(new THREE.Color('#e6f2ff'), 0.55);
+    const suit = hard({ color: st.suit, roughness: 0.74, metalness: 0.05 }, rim);
+    const dark = hard({ color: '#121319', roughness: 0.46, metalness: 0.4 }, rim, 0.26);
+    const metal = hard({ color: '#b4bbc3', roughness: 0.3, metalness: 0.92 }, rim, 0.2);
+    const trim = hard({ color: st.accent, roughness: 0.38, metalness: 0.5 }, rim, 0.15);
+    const light = glow(st.accent, 1.9);
     const add = (p: THREE.Object3D, g: THREE.BufferGeometry, m: THREE.Material, x = 0, y = 0, z = 0) => {
       const o = new THREE.Mesh(g, m);
       o.position.set(x, y, z);
@@ -87,93 +113,153 @@ export class Figure {
       p.add(o);
       return o;
     };
-    // Torso, lofted upwards (z of the loft becomes y).
-    const up = (s: Section[]) => loft(s).rotateX(-Math.PI / 2);
+    // Torso, lofted upwards (z of the loft becomes y; w is depth front to back, h is shoulder width).
+    const up = (sec: Section[], around = 8) => loft(sec, around).rotateX(-Math.PI / 2);
     this.torso.position.set(-0.06, 0.86, 0);
     this.root.add(this.torso);
     this.torso.rotation.z = -0.3;
+    const broad = kit === 'heavy' ? 1.1 : kit === 'mono' ? 0.94 : 1;
+    // A tapered V: narrow waist, broad chamfered chest and shoulder line.
     add(this.torso, up([
-      { z: -0.06, w: 0.26, h: 0.32 }, { z: 0, w: 0.29, h: 0.36 }, { z: 0.16, w: 0.25, h: 0.31 }, { z: 0.32, w: 0.29, h: 0.38 },
-      { z: 0.44, w: 0.29, h: 0.43 }, { z: 0.51, w: 0.2, h: 0.32 }, { z: 0.56, w: 0.13, h: 0.14 },
+      { z: -0.06, w: 0.24, h: 0.31, n: 3 }, { z: 0.09, w: 0.22, h: 0.28, n: 3 }, { z: 0.3, w: 0.3, h: 0.42 * broad, n: 3 },
+      { z: 0.44, w: 0.28, h: 0.5 * broad, n: 3 }, { z: 0.52, w: 0.19, h: 0.3, n: 3 }, { z: 0.57, w: 0.12, h: 0.13, n: 3 },
     ]), suit);
-    add(this.torso, up([{ z: 0.14, w: 0.13, h: 0.26, n: 4 }, { z: 0.2, w: 0.17, h: 0.3, n: 4 }, { z: 0.42, w: 0.17, h: 0.3, n: 4 }, { z: 0.47, w: 0.11, h: 0.24, n: 4 }]), dark, -0.15);
-    // Belt, harness and a chest unit.
-    add(this.torso, up([{ z: 0.03, w: 0.3, h: 0.37 }, { z: 0.08, w: 0.295, h: 0.36 }]), dark);
-    add(this.torso, up([{ z: 0.4, w: 0.305, h: 0.43 }, { z: 0.45, w: 0.3, h: 0.44 }, { z: 0.515, w: 0.215, h: 0.335 }, { z: 0.545, w: 0.15, h: 0.2 }]), dark);
-    add(this.torso, new THREE.BoxGeometry(0.035, 0.09, 0.13), dark, 0.145, 0.3);
-    add(this.torso, new THREE.BoxGeometry(0.01, 0.012, 0.09), glow(st.accent, 1.6), 0.165, 0.315);
-    for (const z of [-0.12, 0.12]) { const b = add(this.torso, new THREE.BoxGeometry(0.02, 0.34, 0.04), dark, 0.135, 0.25, z); b.rotation.z = 0.04; }
-    add(this.torso, new THREE.TorusGeometry(0.1, 0.022, 10, 28).rotateX(Math.PI / 2), trim, 0, 0.54);
+    // Obsidian chest plate with one accent line, and a belt.
+    add(this.torso, up([{ z: 0.2, w: 0.05, h: 0.26, n: 4 }, { z: 0.27, w: 0.06, h: 0.34 * broad, n: 4 }, { z: 0.44, w: 0.06, h: 0.38 * broad, n: 4 }, { z: 0.49, w: 0.04, h: 0.24, n: 4 }]), dark, 0.13);
+    add(this.torso, new THREE.BoxGeometry(0.008, 0.012, 0.2), light, 0.163, 0.37);
+    add(this.torso, up([{ z: 0.0, w: 0.255, h: 0.33, n: 3 }, { z: 0.075, w: 0.24, h: 0.305, n: 3 }]), dark);
+    add(this.torso, up([{ z: 0.03, w: 0.257, h: 0.332, n: 3 }, { z: 0.045, w: 0.256, h: 0.33, n: 3 }]), metal);
+    // Collar ring.
+    add(this.torso, new THREE.CylinderGeometry(0.105, 0.12, 0.05, 8), metal, 0, 0.555);
+    // Back unit: what the gameplay camera sees most.
+    const pack = kit === 'heavy' ? [0.14, 0.4, 0.33] : kit === 'mono' ? [0.07, 0.3, 0.2] : kit === 'cloak' ? [0.08, 0.3, 0.22] : [0.11, 0.34, 0.26];
+    const px = -0.135 - pack[0] / 2;
+    add(this.torso, cbox(pack[0], pack[1], pack[2]), dark, px, 0.31);
+    for (const z of kit === 'mono' ? [0] : [-pack[2] * 0.28, pack[2] * 0.28]) add(this.torso, new THREE.BoxGeometry(0.006, pack[1] * 0.7, 0.012), light, px - pack[0] / 2 - 0.002, 0.31, z);
+    if (kit === 'courier') add(this.torso, new THREE.CylinderGeometry(0.006, 0.006, 0.34, 6), metal, px, 0.31 + pack[1] / 2 + 0.16, pack[2] * 0.35);
+    if (kit === 'heavy') {
+      // Pauldrons, each with a lit edge.
+      for (const z of [-0.27, 0.27]) {
+        const pd = add(this.torso, cbox(0.24, 0.1, 0.17), dark, 0.0, 0.47, z);
+        pd.rotation.x = z > 0 ? 0.28 : -0.28;
+        add(this.torso, new THREE.BoxGeometry(0.2, 0.008, 0.008), light, 0.0, 0.415, z * 1.22);
+      }
+    }
+    if (kit === 'cloak') {
+      // Mantle: a stiff, folded panel from the shoulders down the back, with a raised collar.
+      const pts = [[0.5, 0.2], [0.5, -0.2], [-0.62, -0.33], [-0.62, 0.33]];
+      const g = new THREE.BufferGeometry();
+      const v: number[] = [];
+      const P = (y: number, z: number, bulge: number) => [-0.15 - bulge, y, z];
+      // Three folds across: left, centre, right, each a flat quad, angled like pleats.
+      const cols = [-1, -0.33, 0.33, 1];
+      for (let i = 0; i < 3; i++) {
+        const a = cols[i], b = cols[i + 1];
+        const t = (y: number, k: number) => P(y, (y > 0 ? pts[0][1] : pts[3][1]) * k, (Math.abs(k) < 0.5 ? 0.03 : 0) + (y < 0 ? 0.1 : 0));
+        const q = [t(0.5, a), t(0.5, b), t(-0.62, b), t(-0.62, a)];
+        v.push(...q[0], ...q[2], ...q[1], ...q[0], ...q[3], ...q[2]);
+      }
+      g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+      g.computeVertexNormals();
+      add(this.torso, g, hard({ color: st.suit, roughness: 0.8, metalness: 0.05, side: THREE.DoubleSide }, rim, 0.4));
+      add(this.torso, new THREE.CylinderGeometry(0.15, 0.135, 0.11, 8, 1, true), dark, -0.02, 0.6);
+    }
+    if (kit === 'mono') {
+      const halo = add(this.torso, new THREE.TorusGeometry(0.13, 0.006, 6, 40).rotateX(Math.PI / 2), light, 0.02, 0.97);
+      halo.castShadow = false;
+    }
     this.torso.add(this.head);
     this.head.position.set(0.02, 0.7, 0);
-    this.buildHead(st, dark, trim, suit);
+    this.buildHead(st, dark, trim, suit, metal, light);
 
-    // Legs, slightly bent.
+    // Legs, slightly bent: hexagonal segments, chamfered knee plates and blocky boots with a lit band.
     for (const z of [-0.2, 0.2]) {
       const hip = new THREE.Vector3(-0.06, 0.88, z * 0.45), knee = new THREE.Vector3(0.06, 0.47, z * 0.95), foot = new THREE.Vector3(-0.02, 0.07, z * 1.1);
-      bone(add(this.root, limb(0.104, 0.074), suit), knee, hip);
-      bone(add(this.root, limb(0.07, 0.058), suit), foot, knee);
-      add(this.root, new THREE.SphereGeometry(0.076, 18, 12), suit).position.copy(knee);
-      // Knee plate and boot shaft.
-      const pad = add(this.root, new THREE.SphereGeometry(0.07, 18, 12), dark, knee.x + 0.028, knee.y + 0.005, knee.z);
-      pad.scale.set(0.8, 1.15, 0.85);
-      bone(add(this.root, limb(0.076, 0.066), dark), foot, foot.clone().lerp(knee, 0.48));
-      bone(add(this.root, new THREE.CylinderGeometry(0.079, 0.079, 1, 18), trim), foot.clone().lerp(knee, 0.48), foot.clone().lerp(knee, 0.52));
-      add(this.root, loft([{ z: -0.1, w: 0.07, h: 0.07, y: 0.04, n: 3 }, { z: -0.06, w: 0.1, h: 0.1, y: 0.05, n: 3 }, { z: 0.1, w: 0.11, h: 0.08, y: 0.04, n: 3 }, { z: 0.18, w: 0.07, h: 0.05, y: 0.028, n: 3 }], 18).rotateY(Math.PI / 2), dark, 0, 0, z * 1.1);
+      bone(add(this.root, limb(0.105, 0.072), suit), knee, hip);
+      bone(add(this.root, limb(0.068, 0.056), suit), foot, knee);
+      add(this.root, gem(0.074), suit).position.copy(knee);
+      bone(add(this.root, new THREE.BoxGeometry(0.008, 1, 0.008), light), knee.clone().lerp(hip, 0.15).add(new THREE.Vector3(-0.02, 0, z * 0.48)), knee.clone().lerp(hip, 0.8).add(new THREE.Vector3(-0.03, 0, z * 0.32)));
+      const pad = add(this.root, cbox(0.07, 0.15, 0.1), dark, knee.x + 0.04, knee.y + 0.01, knee.z);
+      pad.rotation.z = -0.25;
+      const shin = foot.clone().lerp(knee, 0.46);
+      bone(add(this.root, limb(0.078, 0.07), dark), foot, shin);
+      bone(add(this.root, new THREE.CylinderGeometry(0.081, 0.081, 1, 6), light), shin, foot.clone().lerp(knee, 0.49));
+      add(this.root, loft([{ z: -0.1, w: 0.075, h: 0.07, y: 0.04, n: 4 }, { z: -0.05, w: 0.105, h: 0.1, y: 0.05, n: 4 }, { z: 0.1, w: 0.115, h: 0.08, y: 0.04, n: 4 }, { z: 0.19, w: 0.08, h: 0.05, y: 0.028, n: 4 }], 8).rotateY(Math.PI / 2), dark, 0, 0, z * 1.1);
+      add(this.root, new THREE.BoxGeometry(0.27, 0.012, 0.11), metal, 0.04, 0.006, z * 1.1);
     }
     if (st.coat) {
-      const coat = std({ color: st.suit, roughness: 0.85, side: THREE.DoubleSide });
+      const coat = hard({ color: st.suit, roughness: 0.85, side: THREE.DoubleSide }, rim, 0.25);
       const pts = [[0.17, 0.52], [0.2, 0.36], [0.19, 0.14], [0.22, -0.1], [0.29, -0.45], [0.34, -0.72]].map(([r, y]) => new THREE.Vector2(r, y));
-      const c = add(this.root, new THREE.LatheGeometry(pts, 36, Math.PI / 2 + 0.22, Math.PI * 2 - 0.44), coat, 0, 0.88, 0);
+      const c = add(this.root, new THREE.LatheGeometry(pts, 12, Math.PI / 2 + 0.22, Math.PI * 2 - 0.44), coat, 0, 0.88, 0);
       c.scale.z = 1.15;
       this.torso.rotation.z = -0.02;
       this.torso.position.x = 0;
     }
 
     for (let i = 0; i < 2; i++) {
-      const g = { up: add(this.root, limb(0.055, 0.048), suit), lo: add(this.root, limb(0.048, 0.038), suit), hand: add(this.root, new THREE.SphereGeometry(0.048, 12, 10), dark), joint: add(this.root, new THREE.SphereGeometry(0.05, 14, 10), suit), cap: add(this.root, new THREE.SphereGeometry(0.074, 18, 12), dark), cuff: add(this.root, new THREE.CylinderGeometry(0.05, 0.047, 1, 16), dark) };
+      const g = {
+        up: add(this.root, limb(0.058, 0.047), suit), lo: add(this.root, limb(0.049, 0.04), suit), hand: add(this.root, gem(0.05), dark),
+        joint: add(this.root, gem(0.052), dark), cap: add(this.root, new THREE.IcosahedronGeometry(kit === 'heavy' ? 0.09 : 0.075, 1), dark), cuff: add(this.root, new THREE.CylinderGeometry(0.054, 0.049, 1, 6), dark),
+      };
       this.arms.push(g);
     }
 
-    const steel = std({ color: '#b9bec4', roughness: 0.22, metalness: 1 });
-    this.shaft = add(this.club, new THREE.CylinderGeometry(0.009, 0.006, 1, 8), steel);
-    this.clubHead = add(this.club, loft([{ z: -0.05, w: 0.03, h: 0.035 }, { z: -0.03, w: 0.06, h: 0.055 }, { z: 0.03, w: 0.07, h: 0.06 }, { z: 0.055, w: 0.04, h: 0.04 }], 16).rotateY(Math.PI / 2), steel);
-    this.putterHead = add(this.club, new THREE.BoxGeometry(0.11, 0.03, 0.035), trim);
+    this.shaft = add(this.club, new THREE.CylinderGeometry(0.011, 0.008, 1, 6), metal);
+    this.clubHead = add(this.club, loft([{ z: -0.05, w: 0.032, h: 0.036, n: 4 }, { z: -0.03, w: 0.062, h: 0.056, n: 4 }, { z: 0.03, w: 0.072, h: 0.062, n: 4 }, { z: 0.056, w: 0.042, h: 0.042, n: 4 }], 8).rotateY(Math.PI / 2), dark);
+    this.putterHead = add(this.club, cbox(0.11, 0.032, 0.036, 4).rotateY(Math.PI / 2), trim);
     this.root.add(this.club);
     this.root.scale.setScalar((st.height ?? 1.78) / 1.78);
     this.setClub(0.7, false);
     this.pose(0);
-    // Parts that never move relative to their group are merged per material: about a dozen draw calls per figure
-    // instead of sixty. Arms and the club stay separate because the swing poses them every frame.
+    // Parts that never move relative to their group are merged per material: a handful of draw calls per group.
+    // Arms and the club stay separate because the swing poses them every frame.
     const moving = new Set<THREE.Object3D>(this.arms.flatMap((a) => Object.values(a)));
     for (const g of [this.root, this.torso, this.head]) mergeStatic(g, moving);
   }
 
-  private buildHead(st: FigureStyle, dark: THREE.Material, trim: THREE.Material, suit: THREE.Material) {
+  private buildHead(st: FigureStyle, dark: THREE.Material, trim: THREE.Material, suit: THREE.Material, metal: THREE.Material, light: THREE.Material) {
     const add = (g: THREE.BufferGeometry, m: THREE.Material, x = 0, y = 0, z = 0) => {
       const o = new THREE.Mesh(g, m); o.position.set(x, y, z); o.castShadow = true; this.head.add(o); return o;
     };
-    const glass = std({ color: '#0a0b10', roughness: 0.06, metalness: 0.9 });
-    const light = glow(st.accent, 2.2);
-    const helmet = (w: number, h: number) => loft([
-      { z: -0.15, w: w * 0.55, h: w * 0.55 }, { z: -0.11, w: w * 0.86, h: w * 0.86 }, { z: 0, w, h: w }, { z: h * 0.5, w: w * 0.88, h: w * 0.88 }, { z: h * 0.75, w: w * 0.5, h: w * 0.5 }, { z: h * 0.82, w: 0.02, h: 0.02 },
-    ]).rotateX(-Math.PI / 2);
+    const glass = new THREE.MeshStandardMaterial({ color: '#07080c', roughness: 0.08, metalness: 0.95, flatShading: true });
+    hook(glass);
+    // Faceted shell: ten sides around, chamfered superellipse sections.
+    const shell = (w: number, h: number, n = 3, around = 10) => loft([
+      { z: -0.15, w: w * 0.6, h: w * 0.6, n }, { z: -0.1, w: w * 0.9, h: w * 0.88, n }, { z: 0.01, w, h: w, n }, { z: h * 0.5, w: w * 0.9, h: w * 0.9, n }, { z: h * 0.76, w: w * 0.55, h: w * 0.55, n }, { z: h * 0.84, w: 0.05, h: 0.05, n },
+    ], around).rotateX(-Math.PI / 2);
     switch (st.head) {
       case 'visor': {
-        add(helmet(0.27, 0.22), suit);
-        const v = add(new THREE.SphereGeometry(0.137, 28, 16, -0.95, 1.9, 1.05, 0.85), glass);
-        v.position.x = 0.008; v.rotation.y = Math.PI;
+        // Courier: rounded-square helmet, a wide black faceplate with a full-width lit slit, and a dorsal fin.
+        add(shell(0.28, 0.23), suit);
+        add(cbox(0.05, 0.095, 0.22, 4), glass, 0.115, 0.03);
+        add(new THREE.BoxGeometry(0.006, 0.022, 0.2), light, 0.142, 0.036);
+        for (const z of [-1, 1]) { const w = add(new THREE.BoxGeometry(0.006, 0.02, 0.06), light, 0.105, 0.036, z * 0.118); w.rotation.y = -z * 0.75; }
+        add(cbox(0.17, 0.05, 0.014, 5), metal, -0.03, 0.15);
         break;
       }
       case 'slit': {
-        add(loft([{ z: -0.15, w: 0.2, h: 0.2, n: 4 }, { z: -0.1, w: 0.27, h: 0.25, n: 4 }, { z: 0.1, w: 0.27, h: 0.25, n: 4 }, { z: 0.16, w: 0.16, h: 0.16, n: 4 }]).rotateX(-Math.PI / 2), suit);
-        add(new THREE.BoxGeometry(0.02, 0.018, 0.17), light, 0.13, 0.02);
+        // Demolition diver: a squared, armoured helm with a crest and a narrow slit.
+        add(loft([{ z: -0.15, w: 0.21, h: 0.21, n: 5 }, { z: -0.1, w: 0.29, h: 0.27, n: 5 }, { z: 0.1, w: 0.29, h: 0.27, n: 5 }, { z: 0.165, w: 0.18, h: 0.17, n: 5 }], 8).rotateX(-Math.PI / 2), suit);
+        add(cbox(0.27, 0.045, 0.035, 4), dark, -0.01, 0.17);
+        add(cbox(0.05, 0.035, 0.2, 4), dark, 0.135, 0.02);
+        add(new THREE.BoxGeometry(0.008, 0.012, 0.17), light, 0.162, 0.022);
+        add(cbox(0.08, 0.07, 0.22, 4), dark, 0.11, -0.085);
         break;
       }
-      case 'orb': add(new THREE.SphereGeometry(0.155, 36, 24), glass); add(new THREE.TorusGeometry(0.157, 0.006, 8, 48), light).rotation.x = 1.2; break;
+      case 'orb': {
+        // Orbit forger: a faceted black glass dome, an equator ring and a curved lit visor line.
+        add(new THREE.IcosahedronGeometry(0.155, 1), glass);
+        add(new THREE.TorusGeometry(0.159, 0.006, 4, 40).rotateX(Math.PI / 2), metal, 0, -0.035);
+        const arc = add(new THREE.TorusGeometry(0.158, 0.008, 4, 20, 1.7).rotateX(Math.PI / 2), light, 0, 0.03);
+        arc.rotation.y = 0.85;
+        add(new THREE.CylinderGeometry(0.11, 0.13, 0.05, 8), dark, 0, -0.14);
+        break;
+      }
       case 'mono': {
-        add(loft([{ z: -0.15, w: 0.17, h: 0.17 }, { z: -0.08, w: 0.23, h: 0.22 }, { z: 0.06, w: 0.24, h: 0.23 }, { z: 0.15, w: 0.17, h: 0.16 }, { z: 0.185, w: 0.02, h: 0.02 }]).rotateX(-Math.PI / 2), suit);
-        add(new THREE.RingGeometry(0.03, 0.037, 36).rotateY(Math.PI / 2), light, 0.126, 0.02);
+        // Null: a clean pale egg with one lit ring for an eye, and a hairline seam.
+        add(shell(0.245, 0.2, 2.2, 12), suit);
+        add(new THREE.RingGeometry(0.028, 0.04, 24).rotateY(Math.PI / 2), light, 0.124, 0.02);
+        add(new THREE.TorusGeometry(0.124, 0.004, 4, 40), metal, 0, 0.0);
         break;
       }
       case 'frame': {
@@ -186,19 +272,20 @@ export class Figure {
       case 'lantern': {
         add(new THREE.CylinderGeometry(0.15, 0.12, 0.05, 6), dark, 0, -0.1); add(new THREE.ConeGeometry(0.21, 0.13, 6), dark, 0, 0.3);
         for (let i = 0; i < 6; i++) add(new THREE.BoxGeometry(0.014, 0.34, 0.014), dark, Math.cos((i / 6) * 6.283) * 0.14, 0.08, Math.sin((i / 6) * 6.283) * 0.14);
-        add(new THREE.SphereGeometry(0.07, 20, 14), glow(st.accent, 5), 0, 0.07);
+        add(new THREE.IcosahedronGeometry(0.07, 1), glow(st.accent, 4), 0, 0.07);
         break;
       }
       case 'pipes': {
+        const pipe = hard({ color: '#8f9aa5', metalness: 1, roughness: 0.25, side: THREE.DoubleSide }, new THREE.Color(st.accent), 0.2);
         for (let i = 0; i < 9; i++) {
           const a = (i / 9) * Math.PI * 2, h = 0.25 + 0.32 * Math.abs(Math.sin(i * 1.7)), r = i === 0 ? 0 : 0.1;
-          add(new THREE.CylinderGeometry(0.03, 0.022, h, 14, 1, true), std({ color: '#8f9aa5', metalness: 1, roughness: 0.25, side: THREE.DoubleSide }), Math.cos(a) * r, h / 2 - 0.12, Math.sin(a) * r);
-          add(new THREE.CircleGeometry(0.027, 14).rotateX(-Math.PI / 2), light, Math.cos(a) * r, h - 0.15, Math.sin(a) * r);
+          add(new THREE.CylinderGeometry(0.03, 0.022, h, 6, 1, true), pipe, Math.cos(a) * r, h / 2 - 0.12, Math.sin(a) * r);
+          add(new THREE.CircleGeometry(0.027, 6).rotateX(-Math.PI / 2), light, Math.cos(a) * r, h - 0.15, Math.sin(a) * r);
         }
         break;
       }
       case 'plumb': {
-        add(new THREE.ConeGeometry(0.15, 0.42, 4).rotateX(Math.PI), std({ color: '#b98a4a', metalness: 1, roughness: 0.3 }), 0, 0.2);
+        add(new THREE.ConeGeometry(0.15, 0.42, 4).rotateX(Math.PI), hard({ color: '#b98a4a', metalness: 1, roughness: 0.3 }, new THREE.Color(st.accent), 0.2), 0, 0.2);
         add(new THREE.CylinderGeometry(0.004, 0.004, 1.1, 6), light, 0, 0.95);
         break;
       }

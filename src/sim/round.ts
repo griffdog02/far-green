@@ -1,6 +1,6 @@
 import { FULL_SIM, simulate, type ShotResult } from './ball';
 import { Field, newSample } from './field';
-import { buildLaunch, type ShotInput } from './shots';
+import { buildLaunch, modsFor, type ShotInput } from './shots';
 import type { CourseDef, GolferDef, HoleDef, PlanetDef, SurfaceId } from './types';
 
 export interface Player {
@@ -100,13 +100,13 @@ export class Round {
     this.log.push({ player: this.turn, hole: this.hole, input: { ...input } });
     const launch = buildLaunch(input, p.golfer, this.planet, p.lie);
     const result = simulate(this.field, p.pos, launch, {
-      ...FULL_SIM, clock: input.clock, cupBonus: p.golfer.id === 'null' && input.type === 'putt' ? 1.4 : 1,
+      ...FULL_SIM, clock: input.clock, cupBonus: p.golfer.id === 'null' && input.type === 'putt' ? 1.4 : 1, mods: modsFor(p.golfer.id),
     });
     p.strokes++;
     const broke = result.cores.filter((i) => this.hp[i] > 0);
     for (const i of broke) this.hp[i] = 0;
     if (broke.length) this.syncBoss();
-    const penalty = result.outcome === 'liquid' || result.outcome === 'oob' ? 1 : 0;
+    const penalty = result.outcome === 'liquid' || result.outcome === 'oob' || result.outcome === 'crust' ? 1 : 0;
     p.strokes += penalty;
     let washed = false;
     if (result.outcome === 'holed') {

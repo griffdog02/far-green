@@ -20,6 +20,12 @@ export interface DailyHoleRef { planet: string; course: string; hole: number }
 
 /** Every regular hole on every course. Boss holes stay out of the daily rotation. */
 export const DAILY_POOL: readonly DailyHoleRef[] = COURSES.flatMap((c) => c.holes.map((_, i) => ({ planet: c.planet, course: c.id, hole: i })));
+/** The launch pool: the first four courses. Days already dealt from it keep their holes, so their cards still replay. */
+const LEGACY_COURSES = 4;
+export const LEGACY_POOL: readonly DailyHoleRef[] = DAILY_POOL.filter((r) => COURSES.findIndex((c) => c.id === r.course) < LEGACY_COURSES);
+/** First day dealt from the expanded pool: every regular hole on all seven planets. */
+export const EXPANSION_DAY = '2026-12-14';
+export const poolFor = (key: string): readonly DailyHoleRef[] => (dayNumber(key) < dayNumber(EXPANSION_DAY) ? LEGACY_POOL : DAILY_POOL);
 
 const KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 function parseKey(key: string): number {
@@ -89,7 +95,8 @@ export interface DailyChallenge {
   par: number;
 }
 
-export function dailyChallenge(key = dateKey(), pool: readonly DailyHoleRef[] = DAILY_POOL): DailyChallenge {
+export function dailyChallenge(key = dateKey(), pool?: readonly DailyHoleRef[]): DailyChallenge {
+  pool ??= poolFor(key);
   const day = dayNumber(key), ref = pool[poolIndexForDay(day, pool.length)];
   const course = COURSES.find((c) => c.id === ref.course)!, planet = PLANETS.find((p) => p.id === ref.planet)!, hole = course.holes[ref.hole];
   return { dateKey: key, dayNumber: day, planet, course, holeIndex: ref.hole, hole, par: hole.par };

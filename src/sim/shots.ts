@@ -1,4 +1,4 @@
-import { flatCarry, type Launch } from './ball';
+import { flatCarry, NO_MODS, type Launch, type SimMods } from './ball';
 import { clamp, DEG } from './math';
 import type { GolferDef, PlanetDef, SurfaceId } from './types';
 
@@ -103,7 +103,20 @@ export function errorScale(i: Pick<ShotInput, 'type' | 'shape' | 'spin' | 'shape
   let e = t.err * (1.3 - skill * 0.06);
   if (i.type !== 'splash' && i.type !== 'putt') e *= planet.surfaces[lie].err;
   if (i.shapeMode === 'execution') e *= 1 + 0.6 * Math.abs(i.shape) + 0.25 * Math.abs(i.spin);
+  if (g.id === 'tamsin' && (i.type === 'chip' || i.type === 'pitch')) e *= 0.75;
   return e;
+}
+
+/** Perks that bend the planet quirks, by golfer. */
+export function modsFor(golferId: string): SimMods {
+  switch (golferId) {
+    case 'cinder': return { ...NO_MODS, crustTol: 1.5 };
+    case 'tamsin': return { ...NO_MODS, capBoost: 1.12 };
+    case 'kestrel': return { ...NO_MODS, fluxMul: 1.3 };
+    case 'sumi': return { ...NO_MODS, windMul: 0.7 };
+    case 'pell': return { ...NO_MODS, jetAssist: true };
+    default: return NO_MODS;
+  }
 }
 
 export function buildLaunch(i: ShotInput, g: GolferDef, planet: PlanetDef, lie: SurfaceId): Launch {
@@ -118,7 +131,7 @@ export function buildLaunch(i: ShotInput, g: GolferDef, planet: PlanetDef, lie: 
   const surf = planet.surfaces[lie];
   const bull = g.id === 'rook' && (lie === 'rough' || lie === 'wild');
   const splash = i.type === 'splash';
-  const lieSpeed = splash || bull ? 1 : surf.speed, lieSpin = splash ? 0.8 : surf.spin;
+  const lieSpeed = splash || bull ? 1 : surf.speed, lieSpin = splash ? (g.id === 'cinder' ? 1 : 0.8) : surf.spin;
   const over = Math.max(0, i.power - 1);
 
   let loft = t.id === 'punch' ? c.loft * 0.55 : c.loft + t.loft;
@@ -134,7 +147,8 @@ export function buildLaunch(i: ShotInput, g: GolferDef, planet: PlanetDef, lie: 
 
   const speed = bagFor(planet).get(i.club)! * Math.sqrt(t.reach) * (1 + (g.stats.power - 5) * 0.013) * lieSpeed
     * Math.pow(clamp(i.power, 0.03, 1), 0.54) * (1 + over * 0.45)
-    * (1 - Math.max(0, -tempo) * 0.13 - Math.max(0, tempo) * 0.04);
+    * (1 - Math.max(0, -tempo) * 0.13 - Math.max(0, tempo) * 0.04)
+    * (g.id === 'kestrel' && (i.club === 'D' || i.club === '3W') ? 1.03 : 1);
   const wild = 1 + over * 9 + Math.max(0, tempo) * 0.5;
   return { speed, loft: loft * DEG, dir: i.aim + face * 5.2 * DEG * err * wild, back, side };
 }

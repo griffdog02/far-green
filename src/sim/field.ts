@@ -38,6 +38,12 @@ export class Field {
   readonly oob: number;
   readonly bounds: { x0: number; x1: number; z0: number; z1: number };
   liquid: number;
+  /** Planet quirks, placed in world space. */
+  readonly crust: { x: number; z: number; rx: number; rz: number; c: number; s: number; limit: number }[];
+  readonly caps: { x: number; z: number; r: number; cy: number; e: number }[];
+  readonly ribbons: { ax: number; ay: number; az: number; bx: number; by: number; bz: number; dx: number; dy: number; dz: number; len: number; r: number; accel: number }[];
+  readonly domes: { x: number; z: number; cy: number; r: number; grav: number; drag: number }[];
+  readonly jet: { height: number; x: number; z: number; speed: number } | null;
 
   private n: Noise;
   private n2: Noise;
@@ -74,6 +80,26 @@ export class Field {
     this.cores = (B?.cores ?? []).map((c) => ({ ...c, x: c.at[0], z: -c.at[1], cy: this.height(c.at[0], -c.at[1]) + c.y }));
     this.shield = B ? { x: this.greenC.x, y: this.greenH, z: this.greenC.z, r: B.shield } : null;
     this.setBroken(this.cores.map(() => false));
+    this.crust = (hole.crust ?? []).map((k) => { const r = (k.rot ?? 0) * DEG; return { x: k.at[0], z: -k.at[1], rx: k.rx, rz: k.rz, c: Math.cos(r), s: Math.sin(r), limit: k.limit ?? 15 }; });
+    this.caps = (hole.caps ?? []).map((k) => ({ x: k.at[0], z: -k.at[1], r: k.r, cy: this.height(k.at[0], -k.at[1]) + k.y, e: k.e ?? 0.9 }));
+    this.ribbons = (hole.ribbons ?? []).map((k) => {
+      const ax = k.from[0], az = -k.from[1], bx = k.to[0], bz = -k.to[1];
+      const ay = this.height(ax, az) + k.y, by = this.height(bx, bz) + k.y;
+      const len = Math.hypot(bx - ax, by - ay, bz - az);
+      return { ax, ay, az, bx, by, bz, dx: (bx - ax) / len, dy: (by - ay) / len, dz: (bz - az) / len, len, r: k.r, accel: k.accel };
+    });
+    this.domes = (hole.domes ?? []).map((k) => ({ x: k.at[0], z: -k.at[1], cy: this.height(k.at[0], -k.at[1]), r: k.r, grav: k.grav ?? 0.35, drag: k.drag ?? 0.9 }));
+    const J = hole.jet;
+    this.jet = J ? { height: J.height, speed: J.speed, x: Math.sin(J.dir * DEG) * J.speed, z: -Math.cos(J.dir * DEG) * J.speed } : null;
+  }
+
+  /** The crust limit at a point, or 0 where there is no crust. */
+  crustAt(x: number, z: number): number {
+    for (const k of this.crust) {
+      const dx = x - k.x, dz = z - k.z, u = (dx * k.c + dz * k.s) / k.rx, v = (-dx * k.s + dz * k.c) / k.rz;
+      if (u * u + v * v < 1) return k.limit;
+    }
+    return 0;
   }
 
   /** Breaking cores moves the hole on to its next phase: new wells, new vents, lower liquid. */

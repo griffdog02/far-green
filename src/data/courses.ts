@@ -1,4 +1,6 @@
 import type { BossDef, CourseDef, PropDef } from '../sim/types';
+import { EXPANSION } from './courses-expansion';
+import { WAVE0 } from './courses-wave0';
 
 /** A run of lamps down both sides of a line. */
 const lamps = (pairs: [number, number, number][]): PropDef[] =>
@@ -7,6 +9,7 @@ const lamps = (pairs: [number, number, number][]): PropDef[] =>
 export const COURSES: CourseDef[] = [
   {
     id: 'gallery',
+    pin: { lat: 24, lon: -30 },
     planet: 'vitrine',
     name: 'The Long Gallery',
     twist: 'Mirror floors',
@@ -73,6 +76,7 @@ export const COURSES: CourseDef[] = [
   },
   {
     id: 'plumbline',
+    pin: { lat: -12, lon: 60 },
     planet: 'vitrine',
     name: 'Plumbline',
     twist: 'Gravity anomalies',
@@ -133,6 +137,7 @@ export const COURSES: CourseDef[] = [
   },
   {
     id: 'lowtide',
+    pin: { lat: 18, lon: 10 },
     planet: 'undertow',
     name: 'Low Tide',
     twist: 'Rising water',
@@ -201,6 +206,7 @@ export const COURSES: CourseDef[] = [
   },
   {
     id: 'breathing',
+    pin: { lat: -30, lon: 100 },
     planet: 'undertow',
     name: 'Breathing Room',
     twist: 'Living vents',
@@ -267,6 +273,7 @@ export const COURSES: CourseDef[] = [
     ],
   },
 ];
+COURSES.push(...WAVE0, ...EXPANSION);
 export const course = (id: string) => COURSES.find((c) => c.id === id)!;
 
 /**
@@ -356,4 +363,5 @@ export const BOSSES: BossDef[] = [
     },
   },
 ];
-export const bossFor = (planetId: string) => BOSSES.find((b) => b.planet === planetId)!;
+/** Only the first two planets have a boss so far. */
+export const bossFor = (planetId: string): BossDef | undefined => BOSSES.find((b) => b.planet === planetId);

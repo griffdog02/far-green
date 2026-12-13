@@ -1,4 +1,4 @@
-import { clamp } from './math';
+import { clamp, smooth } from './math';
 import { newSample, ventBreath, type Field, type Vec } from './field';
 import type { PlanetDef, SurfaceId } from './types';
 
@@ -23,7 +23,7 @@ export interface Launch {
   side: number;
 }
 
-export type HitKind = 'bounce' | 'prop' | 'well' | 'skip' | 'splash' | 'holed' | 'rest' | 'land' | 'core' | 'shield';
+export type HitKind = 'fracture' | 'cap' | 'flux' | 'dome' | 'bounce' | 'prop' | 'well' | 'skip' | 'splash' | 'holed' | 'rest' | 'land' | 'core' | 'shield';
 export interface SimEvent { t: number; kind: HitKind; x: number; y: number; z: number; speed: number; surface: SurfaceId; core?: number }
 
 export interface SimOptions {
@@ -35,7 +35,22 @@ export interface SimOptions {
   carryOnly: boolean;
   dt: number;
   cupBonus: number;
+  /** Golfer perks that change how the planet quirks treat the ball. */
+  mods?: SimMods;
 }
+export interface SimMods {
+  /** Multiplier on the impact a brittle crust can take. */
+  crustTol: number;
+  /** Multiplier on canopy pad restitution. */
+  capBoost: number;
+  /** Multiplier on flux ribbon pull. */
+  fluxMul: number;
+  /** Multiplier on all wind. */
+  windMul: number;
+  /** Altitude winds help more and hurt less. */
+  jetAssist: boolean;
+}
+export const NO_MODS: SimMods = { crustTol: 1, capBoost: 1, fluxMul: 1, windMul: 1, jetAssist: false };
 export const FULL_SIM: SimOptions = { clock: 0, wind: true, vents: true, carryOnly: false, dt: 1 / 240, cupBonus: 1 };
 
 export interface ShotResult {
@@ -44,7 +59,7 @@ export interface ShotResult {
   frames: number;
   duration: number;
   events: SimEvent[];
-  outcome: 'rest' | 'holed' | 'liquid' | 'oob';
+  outcome: 'rest' | 'holed' | 'liquid' | 'oob' | 'crust';
   end: Vec;
   /** Where play resumes after a penalty. */
   drop: { x: number; z: number };
@@ -84,20 +99,43 @@ export function simulate(field: Field, from: { x: number; z: number }, L: Launch
   const shield = sh && Math.hypot(from.x - sh.x, from.z - sh.z) > sh.r + 0.5 ? sh : null;
   const struck: number[] = [], cp: Vec = { x: 0, y: 0, z: 0 };
   const live = field.cores.map((_, i) => !field.broken[i]);
+  const M = opt.mods ?? NO_MODS;
+  const fluxed = new Set<number>(), domed = new Set<number>();
+  let capHits = 0, stop = false;
 
   while (t < MAX_T) {
     if (t * 60 >= frame) { path.push(x, y, z); frame++; }
     const dt = grounded ? Math.max(opt.dt, 1 / 120) : opt.dt;
 
     if (!grounded) {
-      const gust = opt.wind ? 0.55 + 0.45 * clamp((y - h0) / (18 * P.scale), 0, 1.4) : 0;
-      const rx = vx - field.wind.x * gust, rz = vz - field.wind.z * gust, ry = vy;
+      let gMul = 1, slow = 0;
+      if (opt.vents) for (let i = 0; i < field.domes.length; i++) {
+        const D = field.domes[i];
+        if ((x - D.x) ** 2 + (y - D.cy) ** 2 + (z - D.z) ** 2 < D.r * D.r) {
+          gMul = D.grav; slow = D.drag;
+          if (!domed.has(i)) { domed.add(i); ev('dome', Math.hypot(vx, vy, vz), 'wild'); }
+        }
+      }
+      let windX = 0, windZ = 0;
+      if (opt.wind && !slow) {
+        const gust = 0.55 + 0.45 * clamp((y - h0) / (18 * P.scale), 0, 1.4);
+        const J = field.jet, calm = J ? 0.45 : 1;
+        windX = field.wind.x * gust * calm; windZ = field.wind.z * gust * calm;
+        if (J) {
+          const k = smooth(J.height - 3, J.height + 3, y - h0);
+          let jx = J.x * k, jz = J.z * k;
+          if (M.jetAssist) { const f = jx * fx + jz * fz > 0 ? 1.3 : 0.7; jx *= f; jz *= f; }
+          windX += jx; windZ += jz;
+        }
+        windX *= M.windMul; windZ *= M.windMul;
+      }
+      const rx = vx - windX, rz = vz - windZ, ry = vy;
       const v = Math.sqrt(rx * rx + ry * ry + rz * rz) + 1e-6;
       const w = Math.sqrt(wx * wx + wy * wy + wz * wz);
       const S = (BALL_R * w) / v;
       const q = K * P.density * v;
       const drag = q * (0.21 + 0.22 * Math.min(S, 0.6));
-      let ax = -drag * rx, ay = -drag * ry - g, az = -drag * rz;
+      let ax = -drag * rx, ay = -drag * ry - g * gMul, az = -drag * rz;
       if (w > 1) {
         const lift = (q * LIFT * (S / (2 * S + 1))) / w;
         ax += lift * (wy * rz - wz * ry);
@@ -121,8 +159,31 @@ export function simulate(field: Field, from: { x: number; z: number }, L: Launch
           ay += V.lift * ventBreath(V, opt.clock + t) * (1 - r2 * r2) * (1 - Math.max(0, up) * 0.6);
         }
       }
+      if (opt.vents) for (let i = 0; i < field.ribbons.length; i++) {
+        const R = field.ribbons[i];
+        const px = x - R.ax, py = y - R.ay, pz = z - R.az;
+        const t = clamp(px * R.dx + py * R.dy + pz * R.dz, 0, R.len);
+        const cx = R.ax + R.dx * t - x, cy = R.ay + R.dy * t - y, cz = R.az + R.dz * t - z;
+        const d = Math.sqrt(cx * cx + cy * cy + cz * cz);
+        if (d < R.r && t > 0 && t < R.len) {
+          const k = (1 - (d / R.r) ** 2) * R.accel * M.fluxMul, c = (0.6 * k) / R.r;
+          ax += R.dx * k + cx * c; ay += R.dy * k + cy * c; az += R.dz * k + cz * c;
+          if (!fluxed.has(i)) { fluxed.add(i); ev('flux', Math.hypot(vx, vy, vz), 'wild'); }
+        }
+      }
       vx += ax * dt; vy += ay * dt; vz += az * dt;
+      if (slow) { const k = Math.exp(-dt * slow); vx *= k; vy *= k; vz *= k; }
+      const prevY = y;
       x += vx * dt; y += vy * dt; z += vz * dt;
+      if (vy < 0) for (const C of field.caps) {
+        if (prevY < C.cy || y >= C.cy || capHits >= 8 || Math.hypot(x - C.x, z - C.z) >= C.r) continue;
+        y = C.cy;
+        if (opt.carryOnly) { if (carry < 0) carry = Math.hypot(x - from.x, z - from.z); ev('land', 0, 'wild'); stop = true; break; }
+        capHits++;
+        ev('cap', -vy, 'wild');
+        vy = -vy * C.e * M.capBoost + (capHits < 4 ? 1.5 : 0); vx *= 0.97; vz *= 0.97;
+      }
+      if (stop) break;
       const decay = 1 - dt / 22;
       wx *= decay; wy *= decay; wz *= decay;
       t += dt;
@@ -130,7 +191,7 @@ export function simulate(field: Field, from: { x: number; z: number }, L: Launch
 
       if (y < h0 + ceiling || y < ceiling) {
         field.sample(x, z, s);
-        if (t - safeT > 0.04 && s.h > field.liquid + 0.25 && s.edge < field.oob) { safeT = t; dropX = x; dropZ = z; }
+        if (t - safeT > 0.04 && s.h > field.liquid + 0.25 && s.edge < field.oob && !field.crustAt(x, z)) { safeT = t; dropX = x; dropZ = z; }
         if (s.h < field.liquid && y < field.liquid) {
           const flat = Math.hypot(vx, vz);
           y = field.liquid;
@@ -157,6 +218,8 @@ export function simulate(field: Field, from: { x: number; z: number }, L: Launch
           const props = P.surfaces[surf];
           const vn = vx * n.x + vy * n.y + vz * n.z;
           if (vn < 0) {
+            const lim = field.crust.length ? field.crustAt(x, z) : 0;
+            if (lim && surf !== 'green' && -vn > lim * M.crustTol) { ev('fracture', -vn, surf); outcome = 'crust'; break; }
             const e = props.e * (1 - 0.4 * clamp(-vn / 40, 0, 1));
             [vx, vy, vz, wx, wy, wz] = strike(vx, vy, vz, wx, wy, wz, n, vn, e, props.mu);
             // Soft ground holds a landing ball: it loses some of its run, more the harder it comes down.
@@ -344,7 +407,7 @@ function safeDrop(field: Field, from: { x: number; z: number }, x: number, z: nu
     const px = x + (dx / d) * k, pz = z + (dz / d) * k;
     field.sample(px, pz, s);
     const h = s.h;
-    if (h < field.liquid + 0.4 || s.edge > field.oob * 0.8 || s.sand < 0.5) continue;
+    if (h < field.liquid + 0.4 || s.edge > field.oob * 0.8 || s.sand < 0.5 || field.crustAt(px, pz)) continue;
     if (field.normal(px, pz, n).y > 0.95 && !blocked(field, px, h, pz)) return { x: px, z: pz };
   }
   return { x: from.x, z: from.z };

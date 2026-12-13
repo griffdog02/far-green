@@ -34,19 +34,21 @@ export function placeProps(
   const s = planet.scale;
   const len = hole.line[hole.line.length - 1][1];
   const bend = hole.line.reduce((m, p) => m + p[0], 0) / hole.line.length;
-  const fen = planet.terrain.kind === 'fen';
-  const count = fen ? 110 : 26;
+  const fen = planet.terrain.kind === 'fen', sc = planet.scatter;
+  const stalky = sc ? sc.prop === 'stalk' : fen;
+  const count = sc?.count ?? (fen ? 110 : 26);
   for (let i = 0, guard = 0; i < count && guard < count * 12; guard++) {
     const f = (r() * 1.3 - 0.12) * len + (r() - 0.5) * 20;
     const x = bend + (r() * 2 - 1) * 190 * s;
     const size = r(), rot = r();
     const e = edge(x, -f);
-    if (e < (fen ? 16 : 45) * s || e > 210 * s) continue;
-    if (fen) {
+    if (e < (stalky ? 16 : 45) * s || e > 210 * s) continue;
+    if (stalky) {
       if (ground(x, -f) < planet.liquidLevel - 3) continue;
       put({ kind: 'stalk', at: [x, f], rot: rot * 360, size: [0.5 + size * 0.5, 9 + size * 20, 0.5 + size * 0.5] });
     } else {
-      put({ kind: 'monolith', at: [x, f], rot: rot > 0.5 ? 0 : 90, size: [3 + size * 12, 14 + size * size * 90, 1.5 + size * 2.5], y: -4 });
+      if (fen && ground(x, -f) < planet.liquidLevel - 1) continue;
+      put({ kind: 'monolith', at: [x, f], rot: rot > 0.5 ? 0 : 90, size: [3 + size * 12, 14 + size * size * 90, 1.5 + size * 2.5], y: sc?.lift ? sc.lift + size * 20 : -4 });
     }
     i++;
   }

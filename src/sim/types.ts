@@ -36,6 +36,8 @@ export interface PlanetDef {
   liquidName: string;
   liquidLevel: number;
   surfaces: Record<SurfaceId, SurfaceProps>;
+  /** Scatter beyond the fairway. Defaults follow the terrain kind. */
+  scatter?: { prop: PropKind; count: number; cover: 'shard' | 'reed' | 'none'; stone?: string; coverCol?: string; lift?: number };
   terrain: { kind: 'dunes' | 'fen'; wildAmp: number; wildFreq: number; gentleAmp: number; gentleFreq: number };
 }
 
@@ -68,6 +70,17 @@ export interface BossRig {
   phases: PhaseDef[];
 }
 
+/** Hearth: brittle crust. A landing that comes down faster than limit m/s into the ground breaks through. */
+export interface CrustDef extends Ellipse { limit?: number }
+/** Orchard: an elastic canopy pad, a flat disc y metres above the ground. */
+export interface CapDef { at: Pt; r: number; y: number; e?: number }
+/** Tether: a flux ribbon from one point to another, y metres over the ground, pulling along its length. */
+export interface RibbonDef { from: Pt; to: Pt; y: number; r: number; accel: number }
+/** Lull: a slow-time dome on the ground. Gravity is multiplied by grav inside, and speed bleeds away at drag per second. */
+export interface DomeDef { at: Pt; r: number; grav?: number; drag?: number }
+/** Aloft: a jetstream above height metres over the launch point. Speed m/s, direction like wind. */
+export interface JetDef { height: number; speed: number; dir: number }
+
 export interface HoleDef {
   name: string;
   par: number;
@@ -91,6 +104,11 @@ export interface HoleDef {
   props?: PropDef[];
   /** Speed in m/s and the direction the wind blows towards, degrees clockwise from straight ahead at the tee. */
   wind: [number, number];
+  crust?: CrustDef[];
+  caps?: CapDef[];
+  ribbons?: RibbonDef[];
+  domes?: DomeDef[];
+  jet?: JetDef;
   /** Liquid rises this much with every stroke played. */
   tide?: number;
   /** The host's score on this hole. */
@@ -105,6 +123,8 @@ export interface CourseDef {
   id: string;
   planet: string;
   name: string;
+  /** Where the course sits on its planet's globe, in degrees. */
+  pin: { lat: number; lon: number };
   twist: string;
   twistDetail: string;
   host: HostDef;
@@ -124,7 +144,7 @@ export interface BossDef {
   lines: { broken: string[]; open: string; win: string; lose: string };
 }
 
-export type HeadShape = 'visor' | 'slit' | 'orb' | 'mono' | 'frame' | 'lantern' | 'pipes' | 'plumb';
+export type HeadShape = 'visor' | 'slit' | 'orb' | 'mono' | 'frame' | 'lantern' | 'pipes' | 'plumb' | 'crown' | 'petal' | 'antenna' | 'halo' | 'fin';
 export type LineKind = 'pure' | 'hazard' | 'under' | 'par' | 'over' | 'win' | 'lose' | 'tie';
 
 export interface HostDef {

@@ -14,12 +14,32 @@ import { Ribbon } from './ribbon';
 import { Ship } from './ship';
 import { StarMap } from './starmap';
 import { Slicer, Terrain, terrainUniforms } from './terrain';
+import { PerfHud, Scaler } from './perf';
+
+/** A soft round darkening laid on the ground, used where there is no shadow map. */
+let blobTex: THREE.Texture | null = null;
+function contactShadow(size: number, strength = 0.55): THREE.Mesh {
+  if (!blobTex) {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const x = c.getContext('2d')!, g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+    g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(0.45, 'rgba(0,0,0,.6)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+    x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+    blobTex = new THREE.CanvasTexture(c);
+  }
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({
+    map: blobTex, transparent: true, opacity: strength, depthWrite: false, color: '#000', fog: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  }));
+  m.renderOrder = 1;
+  m.userData.base = strength;
+  return m;
+}
 
 export type Quality = 'low' | 'medium' | 'high';
 const QUALITY = {
-  low: { px: 0.8, msaa: 0, bloom: false, shadow: 1024, detail: 1.6, density: 0.35 },
-  medium: { px: 1.25, msaa: 4, bloom: true, shadow: 2048, detail: 1.1, density: 0.8 },
-  high: { px: 2, msaa: 4, bloom: true, shadow: 4096, detail: 0.85, density: 1.25 },
+  // Low (phones) has no shadow map: contact shadows under the ball, pin and golfer carry the depth instead.
+  low: { px: 0.8, msaa: 0, bloom: false, shadow: 0, detail: 2.4, density: 0.35 },
+  medium: { px: 1.25, msaa: 4, bloom: true, shadow: 2048, detail: 1.6, density: 0.8 },
+  high: { px: 2, msaa: 4, bloom: true, shadow: 4096, detail: 1.1, density: 1.25 },
 };
 
 const FinalShader = {
@@ -106,6 +126,10 @@ export class World {
   private q: Quality = 'medium';
   private pulseR = 0;
   private pulseOn = 0;
+  private ballBlob = contactShadow(1, 0.6);
+  private blobs: THREE.Mesh[] = [];
+  private scaler = new Scaler();
+  private hud = PerfHud.fromUrl();
   time = 0;
   showMap = true;
 
@@ -114,12 +138,15 @@ export class World {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.scene.fog = new THREE.Fog('#000', 1, 2);
+    // The composer renders several passes a frame; count them all, reset once per frame in render().
+    this.renderer.info.autoReset = false;
     this.ball = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), std({ color: '#ffffff', roughness: 0.35, emissive: '#dffff0', emissiveIntensity: 0.35 }));
     this.ball.castShadow = true;
+    this.ballBlob.visible = false;
     this.sun.castShadow = true;
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.015;
-    this.scene.add(this.sky, this.hole, this.sun, this.sun.target, this.ball, this.trail.mesh, this.preview.mesh, this.ship.root);
+    this.scene.add(this.sky, this.hole, this.sun, this.sun.target, this.ball, this.trail.mesh, this.preview.mesh, this.ship.root, this.ballBlob);
     this.map = new StarMap();
     this.setQuality(quality);
     addEventListener('resize', () => this.resize());
@@ -133,19 +160,30 @@ export class World {
     this.composer = new EffectComposer(this.renderer, new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: Q.msaa }));
     this.renderPass = new RenderPass(this.scene, this.camera);
     this.composer.addPass(this.renderPass);
-    this.composer.addPass(new ShaderPass(GuardShader));
+    // The guard only protects bloom from invalid pixels; without bloom it would be a wasted full-screen pass.
+    if (Q.bloom) this.composer.addPass(new ShaderPass(GuardShader));
     this.bloom = Q.bloom ? new UnrealBloomPass(new THREE.Vector2(256, 256), 0.32, 0.6, 1) : null;
     if (this.bloom) this.composer.addPass(this.bloom);
     this.final = new ShaderPass(FinalShader);
     this.composer.addPass(this.final);
-    this.sun.shadow.mapSize.set(Q.shadow, Q.shadow);
+    const shadows = Q.shadow > 0;
+    if (this.renderer.shadowMap.enabled !== shadows) {
+      this.renderer.shadowMap.enabled = shadows;
+      // Materials compile with or without shadow code, so they must rebuild.
+      for (const s of [this.scene, this.map?.scene]) s?.traverse((o) => { if (o instanceof THREE.Mesh) for (const m of [o.material].flat()) m.needsUpdate = true; });
+    }
+    this.sun.castShadow = shadows;
+    if (shadows) this.sun.shadow.mapSize.set(Q.shadow, Q.shadow);
     this.sun.shadow.map?.dispose();
     this.sun.shadow.map = null;
+    for (const b of [this.ballBlob, ...this.blobs]) b.material instanceof THREE.Material && (b.material.visible = !shadows);
+    this.scaler.reset();
     this.resize();
   }
 
   resize() {
-    const w = innerWidth, h = innerHeight, px = Math.min(devicePixelRatio * (this.q === 'low' ? 0.8 : 1), QUALITY[this.q].px, touch ? MAX_TOUCH_DPR : Infinity);
+    const w = innerWidth, h = innerHeight;
+    const px = Math.min(devicePixelRatio * (this.q === 'low' ? 0.8 : 1), QUALITY[this.q].px, touch ? MAX_TOUCH_DPR : Infinity) * this.scaler.scale;
     this.renderer.setPixelRatio(px);
     this.renderer.setSize(w, h, false);
     this.composer.setPixelRatio(px);
@@ -191,6 +229,9 @@ export class World {
     this.golfer = new Figure({ head: golfer.head, suit: golfer.suit, accent: golfer.accent });
     this.host = new Figure({ head: host.head, suit: host.coat, accent: host.accent, coat: true, height: 2.05 });
     this.hole.add(this.golfer.root, this.host.root);
+    for (const f of [this.golfer, this.host]) { const b = contactShadow(1.5, 0.5); b.position.y = 0.03; f.root.add(b); this.blobs.push(b); }
+    const noShadow = QUALITY[this.q].shadow === 0;
+    for (const b of [this.ballBlob, ...this.blobs]) (b.material as THREE.Material).visible = noShadow;
     const hx = 5.2, hz = -6.5;
     this.host.root.position.set(hx, this.ground(hx, hz), hz);
     this.host.root.rotation.y = Math.atan2(-(0 - hz), 0 - hx);
@@ -213,6 +254,8 @@ export class World {
     this.hole.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
     this.hole.clear();
     this.terrain = null; this.props = null; this.golfer = null; this.host = null;
+    for (const b of this.blobs) (b.material as THREE.Material).dispose();
+    this.blobs = [];
   }
 
   private buildPin(f: Field) {
@@ -238,7 +281,8 @@ export class World {
       vertexShader: 'varying float y,vD; uniform float uH; void main(){ y=position.y/uH; vec4 m=modelViewMatrix*vec4(position,1.); vD=-m.z; gl_Position=projectionMatrix*m; }',
       fragmentShader: 'varying float y,vD; uniform float uTime; void main(){ float a=(.12+.88*smoothstep(15.,130.,vD))*pow(clamp(1.-y,0.,1.),2.2)*.34*smoothstep(0.,.03,y)*(.75+.25*sin(y*60.-uTime*2.)); gl_FragColor=vec4(vec3(.2,1.,.55)*a,1.); }',
     }));
-    g.add(cup, pole, top, beam);
+    const blob = contactShadow(0.7, 0.45); blob.position.y = 0.02; this.blobs.push(blob);
+    g.add(cup, pole, top, beam, blob);
     this.pinTop = g;
     this.hole.add(g);
   }
@@ -276,6 +320,7 @@ export class World {
   }
 
   render(dt: number, clock: number) {
+    this.renderer.info.reset();
     this.time += dt;
     U.uTime.value = this.time;
     const fx = this.reduceFx ? 0 : 1;
@@ -308,6 +353,14 @@ export class World {
       this.ball.scale.setScalar(r);
       this.ball.position.copy(this.ballPos);
       this.ball.position.y += r - 0.0213;
+      if ((this.ballBlob.material as THREE.Material).visible) {
+        // Contact shadow: tight and dark on the ground, fading as the ball climbs.
+        const g = this.ground(this.ballPos.x, this.ballPos.z), up = Math.max(0, this.ballPos.y - g);
+        this.ballBlob.visible = this.ball.visible && up < 6;
+        this.ballBlob.position.set(this.ballPos.x, g + 0.015, this.ballPos.z);
+        this.ballBlob.scale.setScalar(r * 2.6 * (1 + up * 0.25));
+        (this.ballBlob.material as THREE.MeshBasicMaterial).opacity = 0.6 * Math.max(0, 1 - up / 6);
+      }
       if (this.pinTop) this.pinTop.children[3].visible = d > 9 || this.camera.position.distanceTo(this.pinTop.position) > 14;
       const span = this.closeUp ? 30 + 12 * s : 42 + 34 * s;
       const c = this.sun.shadow.camera;
@@ -318,5 +371,7 @@ export class World {
       this.sun.position.copy(this.sun.target.position).addScaledVector(U.uSunDir.value, 420);
     }
     this.composer.render(dt);
+    if (this.scaler.update(dt)) this.resize();
+    this.hud?.update(dt, this.renderer, this.scaler.scale);
   }
 }

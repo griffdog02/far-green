@@ -1119,7 +1119,7 @@ export class Game {
     w.camera.position.lerp(pos, this.t < 0.05 ? 1 : ease(dt, 11));
     this.camAim.copy(q).addScaledVector(f, 9).add(V(0, 0.9, 0));
     w.camera.lookAt(this.camAim);
-    const fov = 48 + clamp((v / top) * 7, 0, 16);
+    const fov = this.baseFov + clamp((v / top) * 7, 0, 16);
     w.camera.fov = lerp(w.camera.fov, fov, ease(dt, 3));
     w.camera.updateProjectionMatrix();
     w.setFocus(q.x, q.y, q.z);
@@ -1135,7 +1135,8 @@ export class Game {
       // The tide moves once the ball has stopped, so the player sees it come in.
       if (this.state !== 'flight') w.setLiquid(r.field.liquid, dt);
       if (this.state !== 'flight') w.trip = lerp(w.trip, 0, ease(dt, 1));
-      if (this.state !== 'fly' && this.state !== 'race' && w.camera.fov !== 48) { w.camera.fov = Math.abs(w.camera.fov - 48) < 0.05 ? 48 : lerp(w.camera.fov, 48, ease(dt, 6)); w.camera.updateProjectionMatrix(); }
+      const base = this.baseFov;
+      if (this.state !== 'fly' && this.state !== 'race' && w.camera.fov !== base) { w.camera.fov = Math.abs(w.camera.fov - base) < 0.05 ? base : lerp(w.camera.fov, base, ease(dt, 6)); w.camera.updateProjectionMatrix(); }
       switch (this.state) {
         case 'race': this.raceStep(dt); break;
         case 'intro': this.introCam(dt); w.golfer?.pose(0); break;
@@ -1207,6 +1208,12 @@ export class Game {
     this.audio.update(r && !w.showMap ? r.field.wind.speed : 0, w.showMap ? 0 : sp, w.ship.thrust, (this.state === 'fly' || this.state === 'race') && !this.paused);
     w.render(dt, this.clock);
     this.watchSpeed(dt);
+  }
+
+  /** 48° on wide screens. Tall phone screens open the vertical angle so the golfer, ball and target still fit across. */
+  private get baseFov() {
+    const a = innerWidth / innerHeight;
+    return a >= 1 ? 48 : Math.min(72, (2 * Math.atan(Math.tan(24 * DEG) * 0.62 / a)) / DEG);
   }
 
   private hudAge = 0;

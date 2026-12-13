@@ -268,7 +268,7 @@ export class UI {
   }
 
   // Modals sit above whatever is showing.
-  private modal(html: string) { const m = $('#modal'); m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`; m.hidden = false; m.querySelector<HTMLElement>('.main')?.focus(); }
+  private modal(html: string) { const m = $('#modal'); m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`; m.hidden = false; m.querySelector<HTMLElement>('.main')?.focus({ preventScroll: true }); }
   get modalOpen() { return !$('#modal').hidden; }
   closeModal() { $('#modal').hidden = true; $('#modal').innerHTML = ''; }
 

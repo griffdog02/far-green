@@ -440,7 +440,8 @@ button:disabled:hover { background: none; border-color: var(--line); }
   .dc { padding: 8px; background: rgba(5, 7, 10, .45); }
   .dc-panel { width: 100%; padding: 18px 16px 16px; gap: 14px; }
   .dc header h2 { font-size: 46px; }
-  .dc-stats dd { font-size: 15px; }
+  .dc-stats dd { font-size: 14px; white-space: nowrap; }
+  .dc-stats div { padding: 8px 9px; }
   .share pre { font-size: 14px; }
   .lower { left: 8px; right: 8px; bottom: 8px; width: auto; padding: 20px; }
   .lower h2 { font-size: 38px; }

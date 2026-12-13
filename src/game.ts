@@ -19,6 +19,8 @@ import { UI } from './ui/ui';
 import { dailyChallenge, dateKey, replayDaily } from './sim/daily';
 import { touch } from './device';
 import { leaderboard } from './net/leaderboard';
+import { TUTORIAL_COURSE, TUTORIAL_HOLE, TUTORIAL_STEPS, tutIndex, type TutGoal } from './data/tutorial';
+import { holeLength } from './ui/scorecard';
 
 type State = 'menu' | 'loading' | 'intro' | 'aim' | 'swing' | 'flight' | 'settle' | 'done';
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
@@ -42,8 +44,8 @@ export class Game {
   /** Seconds since the hole began. Vents breathe on this clock. */
   clock = 0;
   paused = false;
-  /** daily: today's official attempt. practice: today's hole again, unscored. course and boss: free play on an unlocked planet. */
-  mode: 'daily' | 'practice' | 'course' | 'boss' = 'course';
+  /** daily: today's official attempt. practice: today's hole again, unscored. tutorial: the fixed teaching hole, unscored. course and boss: free play on an unlocked planet. */
+  mode: 'daily' | 'practice' | 'tutorial' | 'course' | 'boss' = 'course';
   dailyKey = '';
 
   shot: ShotInput = { club: 'D', type: 'full', aim: 0, spin: 0, shape: 0, power: 1, face: 0, tempo: 0, shapeMode: 'execution', puttRange: 12, clock: 0 };
@@ -85,6 +87,20 @@ export class Game {
   private lineIx: Partial<Record<LineKind, number>> = {};
   private slowFrames = 0;
 
+  // Hold to fast-forward
+  /** Space went down while the ball was flying. */
+  private ffKey = false;
+  /** A finger or mouse button pressed on the view during flight. It becomes a fast-forward once held still. */
+  private ffPtr: { id: number; x: number; y: number; at: number } | null = null;
+  /** The press moved: it is a look-around drag, not a hold. */
+  private ffLook = false;
+  /** 0 to 1, eased, how far into fast-forward the view is. */
+  private ffK = 0;
+  private static readonly FF = 3;
+
+  // Tutorial
+  private tut = { step: 0, base: { aim: 0, dist: 0, club: '', type: '' }, doneAt: 0, ff: false };
+
   constructor(canvas: HTMLCanvasElement) {
     this.world = new World(canvas, save.settings.quality);
     this.ui = new UI({
@@ -98,7 +114,7 @@ export class Game {
       glimpse: () => this.useGlimpse(), mulligan: () => this.mulligan(), restart: () => this.restartHole(),
       resume: () => this.setPaused(false), quit: () => this.quit(), next: () => void this.next(),
       settings: () => this.applySettings(), sound: () => { this.audio.unlock(); this.audio.tick(); },
-      daily: () => void this.startDaily(), practice: () => void this.startPractice(),
+      daily: () => void this.startDaily(), practice: () => void this.startPractice(), tutorial: (c) => this.tutorialCmd(c),
       pause: () => { if (!this.paused && ['aim', 'swing', 'flight', 'intro', 'settle'].includes(this.state)) { if (this.state === 'swing') this.backOff(); this.setPaused(true); } },
       back: () => { if (this.state === 'swing') this.backOff(); },
     });
@@ -120,6 +136,7 @@ export class Game {
     if (s.quality !== this.quality) { this.quality = s.quality; this.world.setQuality(s.quality); }
     if (this.round) this.round.gimme = s.gimmes || this.mode === 'daily' ? GIMME : 0;
     this.dirty = true;
+    if (this.mode === 'tutorial' && this.round) this.tutRender();
   }
 
   // Input
@@ -187,6 +204,11 @@ export class Game {
       if (e.button !== 0) return;
       if (this.state === 'intro') { this.toAim(); return; }
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.state === 'flight' || this.state === 'settle') {
+        // A press that stays put fast-forwards; one that moves, or a second finger, is for looking around.
+        if (this.pointers.size > 1) this.ffLook = true;
+        else { this.ffPtr = { id: e.pointerId, x: e.clientX, y: e.clientY, at: performance.now() }; this.ffLook = false; }
+      }
       const pinchable = (this.state === 'aim' && this.survey > 0) || this.state === 'flight' || this.state === 'settle';
       if (this.pointers.size === 2 && pinchable) {
         // A second finger: stop dragging and start zooming from where the zoom is now.
@@ -216,6 +238,7 @@ export class Game {
       if (canvas.style.cursor) canvas.style.cursor = '';
       if (this.paused) return;
       if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.ffPtr && e.pointerId === this.ffPtr.id && Math.hypot(e.clientX - this.ffPtr.x, e.clientY - this.ffPtr.y) > 9) this.ffLook = true;
       if (this.pinch && this.pointers.size >= 2) {
         const k = this.pinch.d0 / Math.max(10, this.pinchGap());
         if (this.state === 'aim') this.zoom = clamp(this.pinch.z0 * k, 0.3, 3);
@@ -250,6 +273,8 @@ export class Game {
     });
     const end = (e: PointerEvent) => {
       this.pointers.delete(e.pointerId);
+      if (this.ffPtr?.id === e.pointerId) this.ffPtr = null;
+      if (this.pointers.size === 0) this.ffLook = false;
       if (this.mapDrag && e.pointerId === this.mapDrag.id) {
         const d = this.mapDrag; this.mapDrag = null;
         if (!d.moved && this.ui.choosingPlanet && e.type === 'pointerup') {
@@ -285,9 +310,10 @@ export class Game {
     addEventListener('keydown', (e) => this.keyDown(e));
     addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
+      if (e.code === 'Space') this.ffKey = false;
       if (e.code === 'Space' && this.state === 'swing') this.swing.up();
     });
-    addEventListener('blur', () => { this.keys.clear(); this.drag = null; if (this.state === 'swing') this.swing.up(); });
+    addEventListener('blur', () => { this.keys.clear(); this.ffKey = false; this.ffPtr = null; this.drag = null; if (this.state === 'swing') this.swing.up(); });
   }
 
   private keyDown(e: KeyboardEvent) {
@@ -304,6 +330,7 @@ export class Game {
     if (this.ui.open || this.ui.modalOpen) return;
     if (['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
     if (e.repeat) return;
+    if (e.code === 'Space' && (this.state === 'flight' || this.state === 'settle')) this.ffKey = true;
     this.keys.add(e.code);
     if (this.state === 'intro' && (e.code === 'Space' || e.code === 'Enter')) { this.toAim(); return; }
     if (this.state === 'swing' && e.code === 'Space') { this.swing.press(); return; }
@@ -373,30 +400,112 @@ export class Game {
     await this.load(true);
   }
 
-  private get dailyLabel() { return this.mode === 'daily' ? `Daily #${dailyChallenge(this.dailyKey).dayNumber}` : 'Practice'; }
+  /** The fixed teaching hole. Unscored, never recorded. */
+  private async startTutorial() {
+    this.ui.closeModal();
+    this.paused = false;
+    this.swing.disarm();
+    save.seenHelp = true; persist();
+    this.mode = 'tutorial';
+    const c = course(TUTORIAL_COURSE);
+    this.round = new Round(c, planet(c.planet), [golfer(save.golfer)], [TUTORIAL_HOLE]);
+    this.round.gimme = save.settings.gimmes ? GIMME : 0;
+    this.tut = { step: 0, base: { aim: 0, dist: 0, club: '', type: '' }, doneAt: 0, ff: false };
+    await this.load(true);
+  }
+
+  /** Practice and the tutorial: unscored, with unlimited mulligans and a restart. */
+  private get free() { return this.mode === 'practice' || this.mode === 'tutorial'; }
+
+  private get dailyLabel() { return this.mode === 'daily' ? `Daily #${dailyChallenge(this.dailyKey).dayNumber}` : this.mode === 'tutorial' ? 'Tutorial' : 'Practice'; }
+
+  private tutorialCmd(c: 'start' | 'next' | 'back' | 'exit') {
+    if (c === 'start') void this.startTutorial();
+    else if (c === 'exit') this.quit();
+    else if (this.mode === 'tutorial') this.tutGo(this.tut.step + (c === 'next' ? 1 : -1));
+  }
+
+  private tutGo(to: number) {
+    const t = this.tut, n = TUTORIAL_STEPS.length;
+    to = clamp(to, 0, n - 1);
+    if (TUTORIAL_STEPS[t.step].id === 'survey' && this.state === 'aim' && this.survey) { this.survey = 0; this.surveyAnchor = null; }
+    t.step = to;
+    t.doneAt = 0;
+    t.base = { aim: this.shot.aim, dist: this.planDist, club: this.shot.club, type: this.shot.type };
+    this.tutRender();
+  }
+
+  private tutGoal(): TutGoal | undefined {
+    const st = TUTORIAL_STEPS[this.tut.step];
+    return st.id === 'glimpse' && save.settings.assist === 'full' ? undefined : st.goal;
+  }
+
+  private tutRender() {
+    const t = this.tut, st = TUTORIAL_STEPS[t.step];
+    this.ui.tutorial({
+      n: t.step + 1, total: TUTORIAL_STEPS.length, title: st.title,
+      text: st.text({ touch, swing: save.settings.swing, assist: save.settings.assist }),
+      done: !!t.doneAt, settings: !!st.settings, canNext: !st.gated && t.step < TUTORIAL_STEPS.length - 1, canBack: t.step > 0,
+    });
+  }
+
+  /** Once a frame while the tutorial runs: follows what the player is doing and ticks steps off. */
+  private tutSync() {
+    const t = this.tut, s = this.state;
+    const at = (id: string) => tutIndex(id), id = TUTORIAL_STEPS[t.step].id;
+    let to = -1;
+    if (s === 'swing' && t.step < at('swing')) to = at('swing');
+    else if ((s === 'flight' || s === 'settle') && t.step < at('flight')) to = at('flight');
+    else if (s === 'settle' && id === 'flight') to = at('play');
+    else if (s === 'aim' && id === 'swing') to = at('address');
+    else if (s === 'aim' && id === 'flight') to = at('play');
+    if (to >= 0) { this.tutGo(to); return; }
+    const goal = this.tutGoal(), b = t.base, sh = this.shot;
+    let met = false;
+    if (s === 'aim') {
+      switch (goal) {
+        case 'aim': met = Math.abs(sh.aim - b.aim) > 0.04 || Math.abs(this.planDist - b.dist) > Math.max(1, b.dist * 0.01); break;
+        case 'club': met = sh.club !== b.club || sh.type !== b.type; break;
+        case 'survey': met = this.survey > 0; break;
+        case 'pad': met = Math.abs(sh.spin) > 0.12 || Math.abs(sh.shape) > 0.12; break;
+        case 'glimpse': met = this.glimpse.on; break;
+      }
+    }
+    if (goal === 'flight') met = t.ff;
+    if (met && !t.doneAt) { t.doneAt = performance.now(); this.tutRender(); }
+    else if (t.doneAt && (goal === 'glimpse' || goal === 'flight') && performance.now() - t.doneAt > 1100) this.tutGo(t.step + 1);
+  }
 
   private async load(far: boolean) {
     const r = this.round!, w = this.world;
     this.state = 'loading';
+    this.ffKey = false; this.ffPtr = null; this.ffK = 0;
+    this.ui.tutorial(null);
+    this.audio.tick();
+    // A calm dark cover: where, how long, and a hairline that fills as the hole builds.
+    const where = r.boss ? 'Boss battle' : this.mode === 'tutorial' ? 'Tutorial · the same hole every time'
+      : this.mode === 'daily' || this.mode === 'practice' ? `${this.dailyLabel} · ${r.course.name} · Hole ${r.course.holes.indexOf(r.def) + 1}`
+      : `${r.course.name} · Hole ${r.hole + 1} of ${r.holes.length}`;
+    this.ui.transit(r.def.name, where, [r.planet.name, `Par ${r.def.par}`, dist(holeLength(r.def))]);
+    const t0 = performance.now();
+    await this.tween(300, () => {});
     this.ui.clear();
     this.ui.mode('none');
     this.ui.prompt('');
     this.ui.hush();
-    this.audio.warp();
-    this.ui.transit(r.def.name, r.boss ? `${r.planet.name}. Boss battle, par ${r.def.par}` : this.mode === 'daily' || this.mode === 'practice' ? `${this.dailyLabel}. ${r.planet.name} · ${r.course.name}, hole ${r.course.holes.indexOf(r.def) + 1}` : `${r.planet.name}. ${r.course.name}, hole ${r.hole + 1} of ${r.holes.length}`);
-    const t0 = performance.now(), span = far ? 900 : 500;
-    await this.tween(span, (k) => { w.warp = k; });
     try {
       await w.loadHole(r.field, r.def.look ?? r.course.id, r.player.golfer, r.course.host, r.boss ? bossFor(r.planet.id) : undefined);
     } catch (e) {
       console.error(e);
       this.ui.toast('This hole failed to load', 'Try a lower graphics setting', 6000);
-      w.warp = 0; this.ui.transit('', '');
+      this.ui.transit('', '');
       this.quit();
       return;
     }
-    const left = (far ? 3600 : 2400) - (performance.now() - t0);
+    const left = (far ? 1500 : 1000) - (performance.now() - t0);
     if (left > 0) await this.tween(left, () => {});
+    this.ui.transitDone();
+    await this.tween(200, () => {});
     w.showMap = false;
     this.audio.ambience(w.look.tone, r.planet.id === 'undertow');
     this.clock = 0;
@@ -413,14 +522,15 @@ export class Game {
     this.setups = [];
     this.setup();
     this.ui.transit('', '');
-    if (this.mode === 'daily' || this.mode === 'practice') {
+    if (this.mode === 'daily' || this.mode === 'practice' || this.mode === 'tutorial') {
       // Straight to the ball: no flyover. A resumed daily picks up where its log left off.
       const p = r.player.pos;
       if (r.player.strokes) w.setBall(p.x, r.field.height(p.x, p.z) + 0.0213, p.z);
       const last = r.log[r.log.length - 1];
       if (last) this.clock = last.input.clock + 1;
       this.toAim();
-      if (!this.ui.modalOpen) this.ui.say(r.course.host.name, r.def.intro, 6000);
+      if (this.mode === 'tutorial') this.tutGo(0);
+      else if (!this.ui.modalOpen) this.ui.say(r.course.host.name, r.def.intro, 6000);
     } else {
       this.state = 'intro';
       this.t = 0;
@@ -428,7 +538,6 @@ export class Game {
       this.ui.say(r.course.host.name, r.def.intro, 0);
       this.ui.prompt(key('Space', 'Skip to the tee') + tap('Tap to skip to the tee'));
     }
-    void this.tween(700, (k) => { w.warp = 1 - k; });
   }
 
   // The boss
@@ -481,7 +590,7 @@ export class Game {
     this.placeGolfer();
     this.aimCam(1, !glide);
     this.ui.mode('aim');
-    if (!save.seenHelp) { save.seenHelp = true; persist(); this.ui.controls(); }
+    if (!save.seenHelp && this.mode !== 'tutorial') { save.seenHelp = true; persist(); this.ui.controls(); }
   }
 
   /** Fresh shot: the caddie picks a club, the aim points at the pin. */
@@ -596,7 +705,7 @@ export class Game {
   private canMulligan() {
     const r = this.round;
     if (!r || this.mode === 'daily' || !r.canUndo || !this.setups.length) return false;
-    if (this.mode !== 'practice') {
+    if (!this.free) {
       const m = save.settings.mulligans;
       if (m === 'off' || (m === 'hole' && this.mullUsed)) return false;
     }
@@ -614,7 +723,7 @@ export class Game {
     if (r.field.phase !== phase) w.rebuildHazards();
     this.mullUsed = true;
     this.audio.warp();
-    const practice = this.mode === 'practice';
+    const practice = this.free;
     this.ui.toast('Mulligan', practice ? 'That one never happened' : save.settings.mulligans === 'hole' ? 'That one never happened. No more on this hole' : 'That one never happened', 1800);
     this.toAim(true);
     this.setups.pop();
@@ -634,7 +743,7 @@ export class Game {
   /** Practice only: back to stroke one on the tee, as if the hole had just loaded. */
   private restartHole() {
     const r = this.round;
-    if (!r || this.mode !== 'practice' || !['aim', 'flight', 'settle', 'done'].includes(this.state) || this.state === 'done' && !r.canUndo && !r.holeDone) return;
+    if (!r || !this.free || !['aim', 'flight', 'settle', 'done'].includes(this.state) || this.state === 'done' && !r.canUndo && !r.holeDone) return;
     if (this.paused) this.setPaused(false);
     this.ui.closeModal();
     const w = this.world, phase = r.field.phase;
@@ -701,6 +810,7 @@ export class Game {
   private strike(s: Strike) {
     const r = this.round!, p = r.player;
     this.setups.push({ shot: { ...this.shot }, planDist: this.planDist });
+    this.ffKey = false; this.ffPtr = null; this.ffK = 0; this.tut.ff = false;
     this.glimpse.on = false;
     this.orbit = { yaw: 0, pitch: 0, zoom: 1 };
     Object.assign(this.shot, s, { clock: this.clock, shapeMode: save.settings.shape });
@@ -779,6 +889,7 @@ export class Game {
     this.ui.mode('none');
     this.ui.hush();
     if (this.mode === 'daily') { this.recordDaily(); return; }
+    if (this.mode === 'tutorial') { save.tutorialDone = true; persist(); this.ui.tutorial(null); this.ui.tutorialDone(r, this.outcome!.pickedUp ? 'Picked up' : scoreName(r.player.strokes, r.def.par)); return; }
     if (this.mode === 'practice') { this.ui.practiceDone(r, this.outcome!.pickedUp ? 'Picked up' : scoreName(r.player.strokes, r.def.par), this.dailyKey); return; }
     const b = this.bossDef;
     if (b) {
@@ -831,8 +942,10 @@ export class Game {
   }
 
   private quit() {
-    const id = this.round?.course.planet ?? 'vitrine', daily = this.mode === 'daily' || this.mode === 'practice' || !this.round;
+    const id = this.round?.course.planet ?? 'vitrine', daily = this.mode === 'daily' || this.free || !this.round;
     this.mode = 'course';
+    this.ui.tutorial(null);
+    this.ffKey = false; this.ffPtr = null; this.ffK = 0; this.ui.ff(false);
     this.paused = false;
     this.swing.disarm();
     this.ui.bossBar(null);
@@ -848,7 +961,7 @@ export class Game {
     this.paused = v;
     this.keys.clear();
     this.drag = null;
-    if (v) this.ui.pause(this.mode); else this.ui.clear();
+    if (v) { this.ui.pause(this.mode); this.ui.tutorial(null); } else { this.ui.clear(); if (this.mode === 'tutorial') this.tutRender(); }
   }
 
   // Presentation
@@ -872,13 +985,13 @@ export class Game {
     const done = played.reduce((a, _, i) => a + r.players[0].card[i], 0) - played.reduce((a, h) => a + h.par, 0);
     const look = s.aim;
     this.ui.hud({
-      hole: r.boss ? r.def.name : `${r.course.holes.indexOf(r.def) + 1}. ${r.def.name}`, course: r.boss ? 'Boss battle' : this.mode === 'daily' || this.mode === 'practice' ? this.dailyLabel : r.course.name, par: r.def.par, stroke: p.strokes + 1, score: played.length ? `Round ${toPar(done)}` : '',
+      hole: r.boss ? r.def.name : this.mode === 'tutorial' ? r.def.name : `${r.course.holes.indexOf(r.def) + 1}. ${r.def.name}`, course: r.boss ? 'Boss battle' : this.mode === 'daily' || this.free ? this.dailyLabel : r.course.name, par: r.def.par, stroke: p.strokes + 1, score: played.length ? `Round ${toPar(done)}` : '',
       pin: distAuto(d), rise: Math.abs(rise) < 0.05 ? 'Level' : `${dist(Math.abs(rise), Math.abs(rise) < 10 ? 1 : 0)} ${rise > 0 ? 'up' : 'down'}`,
       windSpeed: `${f.wind.speed} m/s`, windAngle: r.def.wind[1] - look / DEG, gravity: `${(r.planet.gravity / 9.81).toFixed(2)} g`,
       lie: r.planet.surfaces[p.lie].label, club: s.club, clubName: putt ? 'Putter' : club(s.club).name,
       carry: this.rangeText(), types: this.types, type: s.type, spin: s.spin, shape: s.shape,
       plan: this.plan, putting: putt, note: shotType(s.type).note,
-      glimpses: save.settings.assist === 'full' ? null : this.glimpses, glimpseOn: this.glimpse.on, mulligan: this.canMulligan(), restart: this.mode === 'practice',
+      glimpses: save.settings.assist === 'full' ? null : this.glimpses, glimpseOn: this.glimpse.on, mulligan: this.canMulligan(), restart: this.free,
     });
   }
 
@@ -996,7 +1109,7 @@ export class Game {
   private playFlight(dt: number) {
     const o = this.outcome!.result, w = this.world, s = this.round!.planet.scale;
     const long = clamp(o.duration / 11, 1, 2.4);
-    const rate = this.keys.has('KeyF') ? 5 : lerp(1, long, smooth(1.2, 3, this.t));
+    const rate = lerp(1, long, smooth(1.2, 3, this.t));
     const before = w.ballAt.clone();
     this.playT += dt * rate;
     const fr = Math.min(this.playT * 60, o.frames - 1), i = Math.floor(fr), j = Math.min(i + 1, o.frames - 1), u = fr - i, P = o.path;
@@ -1035,6 +1148,15 @@ export class Game {
     this.t += dt;
     if (this.state !== 'loading') this.clock += dt;
     w.closeUp = this.state === 'aim' || this.state === 'swing' || (this.state === 'intro' && this.t > 8);
+    // Hold to fast-forward: Space, or a press that stays still, while the ball is flying or settling.
+    const flying = !this.paused && (this.state === 'flight' || this.state === 'settle');
+    const held = flying && (this.ffKey || (!!this.ffPtr && !this.ffLook && performance.now() - this.ffPtr.at > 160));
+    if (dt > 0 || !flying) this.ffK += ((held ? 1 : 0) - this.ffK) * (held ? ease(dt, 12) : flying ? ease(dt, 9) : 1);
+    if (this.ffK < 0.005) this.ffK = 0;
+    const sc = 1 + (Game.FF - 1) * this.ffK;
+    this.ui.ff(flying && this.ffK > 0.3);
+    if (held && this.ffK > 0.5) this.tut.ff = true;
+    if (this.mode === 'tutorial' && r && !this.paused && this.state !== 'loading' && this.state !== 'menu' && this.state !== 'done') this.tutSync();
     if (r && this.state !== 'loading' && dt > 0) {
       // The tide moves once the ball has stopped, so the player sees it come in.
       if (this.state !== 'flight') w.setLiquid(r.field.liquid, dt);
@@ -1070,19 +1192,21 @@ export class Game {
           break;
         }
         case 'flight': {
-          this.ui.prompt((this.t > 2.5 && this.outcome!.result.duration > 6 ? key('F', 'Hold to speed up') : '') + (this.t > 1 && !this.orbit.yaw ? '<span>Drag to look around</span>' : '') + (this.canMulligan() ? key('M', 'Mulligan') : ''));
+          this.t += dt * (sc - 1);
+          this.ui.prompt((this.t > 0.8 && this.ffK < 0.3 ? key('Space', 'Hold to fast-forward') + tap('Hold the screen to fast-forward') : '') + (this.t > 1 && !this.orbit.yaw ? '<span>Drag to look around</span>' : '') + (this.canMulligan() ? key('M', 'Mulligan') : ''));
           const putt = this.shot.type === 'putt', reach = putt ? 0.5 * this.shot.power + 0.1 : 0.8 + 1.7 * Math.min(1, this.shot.power) * (shotType(this.shot.type).short ? 0.65 : 1);
-          this.impact += dt;
+          this.impact += dt * sc;
           const done = 1 - Math.exp(-this.impact * (putt ? 4 : 8));
           w.golfer?.pose(lerp(0, -reach, done), smooth(0.25, 0.8, this.impact) * (putt ? 0.4 : 1));
-          this.playFlight(dt);
-          this.flightCam(dt);
+          this.playFlight(dt * sc);
+          this.flightCam(dt * sc);
           break;
         }
         case 'settle':
+          this.t += dt * (sc - 1);
           this.ui.prompt(this.canMulligan() ? key('M', 'Mulligan') : '');
-          this.flightCam(dt);
-          w.trail.mat.uniforms.uOpacity.value *= 1 - ease(dt, 0.9);
+          this.flightCam(dt * sc);
+          w.trail.mat.uniforms.uOpacity.value *= 1 - ease(dt * sc, 0.9);
           if (this.t > (this.outcome!.result.outcome === 'holed' ? 2.6 : this.outcome!.penalty ? 2.4 : 1.7)) this.afterSettle();
           break;
         case 'done': {

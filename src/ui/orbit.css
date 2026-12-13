@@ -43,6 +43,7 @@
 .fg-play .arw { width: 18px; height: 18px; stroke-width: 1.8; }
 .fg-ghost { display: inline-flex; align-items: center; gap: 10px; padding: 0 18px; border-color: var(--hair2); background: rgba(4, 6, 9, .35); backdrop-filter: blur(6px); }
 .fg-ghost .mono { font-size: 11px; color: var(--dim); }
+.fg-ghost .mono.new { color: var(--green); letter-spacing: .12em; }
 .fg-coords { position: absolute; right: var(--pad); bottom: var(--pad); display: grid; justify-items: end; gap: 4px; font-size: 10.5px; color: var(--dim); opacity: .7; }
 
 /* Planet chart */
@@ -111,7 +112,9 @@
   .fg-where { font-size: 14px; gap: 8px; margin-top: 10px; }
   .fg-note { font-size: 13px; }
   .fg-ctas { margin-top: 18px; }
-  .fg-play { flex: 1; min-width: 0; padding: 15px 18px; font-size: 16px; }
+  .fg-ctas { flex-wrap: wrap; }
+  .fg-play { flex: 1 0 100%; min-width: 0; padding: 15px 18px; font-size: 16px; }
+  .fg-ctas .fg-ghost { flex: 1; justify-content: center; min-height: 44px; padding: 0 12px; }
   .fg-coords { display: none; }
   .planet-screen .fg-chips { display: none; }
   .fg-rail { top: 64px; bottom: auto; left: var(--pad); right: var(--pad); justify-content: center; gap: 6px; }
@@ -173,13 +176,24 @@
 .fg-launch { padding: 12px var(--pad) var(--pad); border-top: 1px solid var(--hair); background: rgba(3, 5, 8, .6); }
 .fg-launch .fg-play { width: 100%; }
 @media (max-aspect-ratio: 9/10) {
-  .golfer-screen .fg-dock { top: auto; height: 50%; width: 100%; background: linear-gradient(180deg, rgba(3, 5, 8, .7), rgba(3, 5, 8, .95) 48px); border-top: 1px solid var(--hair2); }
-  .fg-dock-scroll { padding-top: 14px; }
-  .fg-roster { margin-top: 12px; }
-  .fg-roster button { padding: 7px 8px; font-size: 13px; }
-  .fg-gname { margin-top: 14px; font-size: 34px; }
-  .fg-stats { margin-top: 14px; gap: 8px 16px; }
+  /* The golfer stays small up top; the dock takes two thirds so the course map sits in view without scrolling. */
+  .golfer-screen .fg-dock { top: auto; height: 70%; width: 100%; background: linear-gradient(180deg, rgba(3, 5, 8, .7), rgba(3, 5, 8, .95) 48px); border-top: 1px solid var(--hair2); }
+  .fg-dock-scroll { display: flex; flex-direction: column; padding-top: 10px; }
+  .fg-dock-scroll > * { flex: none; }
+  .fg-roster { margin-top: 8px; }
+  .fg-roster button { display: flex; align-items: baseline; gap: 7px; padding: 8px 8px; font-size: 13px; }
+  .fg-id { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; margin-top: 10px; }
+  .fg-gname { margin-top: 0; font-size: 30px; }
+  .fg-role { margin-top: 0; }
+  .fg-stats { margin-top: 10px; gap: 6px 16px; }
   .fg-bio { display: none; }
+  .golfer-screen .fg-dock .scorecard { order: 5; margin-top: 12px; padding: 12px 14px 12px; }
+  .golfer-screen .fg-dock .scorecard h3 { font-size: 21px; }
+  .golfer-screen .fg-dock .scorecard .crest { width: 30px; height: 30px; }
+  .golfer-screen .fg-dock .scorecard header { padding-bottom: 8px; }
+  .golfer-screen .fg-dock .scorecard .maps { margin: 8px 0; }
+  .golfer-screen .fg-dock .scorecard figure > svg { height: clamp(110px, 17vh, 160px); }
+  .fg-trait { order: 6; margin-top: 12px; }
   .fg-launch { padding: 10px var(--pad) calc(var(--pad) + 2px); }
 }
 @media (max-height: 500px) and (orientation: landscape) {

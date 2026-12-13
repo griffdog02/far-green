@@ -18,6 +18,8 @@ interface Save {
   /** By planet: whether its boss has been reached, the course it was reached from, and the best boss score. */
   boss: Record<string, { open: boolean; via: string; score?: number }>;
   seenHelp: boolean;
+  /** The tutorial hole has been holed out at least once. */
+  tutorialDone?: boolean;
   /** Daily runs by UTC date. The first attempt is the official one; its log is kept so it can be replayed and verified. */
   daily: Record<string, DailyRecord>;
   /** Guest profile. Phase 2 links it to an account so progress follows the player across devices. */

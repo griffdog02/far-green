@@ -13,6 +13,9 @@ import { dailyChallenge, dateKey, formatScorecard, MARK_GLYPH, MARK_LABEL, msUnt
 import { canPlayCourse, grantFullPass, grantPlanet, ownsFullPass, ownsPlanet, PREVIEW_STORE, PRICES, revokeAll } from '../entitlements';
 import { leaderboard } from '../net/leaderboard';
 
+/** What the tutorial card shows. The steps themselves live in data/tutorial.ts. */
+export interface TutInfo { n: number; total: number; title: string; text: string; done: boolean; settings: boolean; canNext: boolean; canBack: boolean }
+
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const clockText = (ms: number) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m ${String(s % 60).padStart(2, '0')}s`; };
 const hms = (ms: number) => { const s = Math.floor(ms / 1000); return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map((n) => String(n).padStart(2, '0')).join(':'); };
@@ -65,6 +68,7 @@ export interface Actions {
   club(step: number): void; type(id: ShotTypeId): void; strike(spin: number, shape: number): void; address(): void; survey(): void; glimpse(): void; mulligan(): void; restart(): void;
   resume(): void; quit(): void; next(): void; settings(): void; sound(): void;
   daily(): void; practice(): void; pause(): void; back(): void;
+  tutorial(cmd: 'start' | 'next' | 'back' | 'exit'): void;
 }
 
 const SETTINGS: { key: keyof Settings; label: string; note: string; options?: [string, string][]; range?: [number, number, number] }[] = [
@@ -81,17 +85,25 @@ const SETTINGS: { key: keyof Settings; label: string; note: string; options?: [s
   { key: 'sfx', label: 'Effects volume', note: '', range: [0, 1, 0.05] },
 ];
 
+/** The settings that shape how a shot plays, offered inside the tutorial. They are the real ones and they save. */
+const TUT_SETTINGS: { key: keyof Settings; label: string; note: string; options: [string, string][] }[] = [
+  { key: 'swing', label: 'Swing style', note: 'Drag: pull back and push through. Timing ring: hold to charge, strike as the ring closes.', options: [['mouse', 'Mouse drag'], ['timing', 'Timing ring']] },
+  { key: 'shape', label: 'Shot shape', note: 'Execution: a poor strike adds curve. Dial only: it bends exactly as set.', options: [['execution', 'Execution'], ['dial', 'Dial only']] },
+  { key: 'assist', label: 'Aim assist', note: 'How much of the shot the preview shows: a short line, most of it, or the finished shot.', options: [['minimal', 'Minimal'], ['partial', 'Partial'], ['full', 'Full']] },
+  { key: 'gimmes', label: 'Gimmes', note: 'Balls left within 3 feet of the cup are holed for one more stroke.', options: [['true', 'On'], ['false', 'Off']] },
+];
+
 const CONTROLS: [string, [string, string][]][] = [
-  ['Aim', [['Drag', 'Move the target: sideways to aim, up and down for distance. In survey, drag it anywhere'], ['← →', 'Turn your aim. Hold Shift for fine steps'], ['↑ ↓', 'Tilt the camera'], ['Wheel, Q E', 'Change club, or putt length'], ['Ctrl + wheel', 'Zoom. In survey, the wheel alone zooms'], ['Tab, 1–8', 'Change shot type'], ['W S', 'Topspin or backspin'], ['A D', 'Draw and hook, or fade and slice'], ['Z X', 'Target distance, within the club’s range. The meter marks the power it needs'], ['R', 'Centre the strike'], ['V', 'Survey the landing area, then the pin'], ['G', 'Glimpse: see where a perfect strike comes to rest. One per hole'], ['M', 'Mulligan, if allowed in Settings. Unlimited in practice'], ['Space', 'Address the ball']]],
+  ['Aim', [['Drag', 'Move the target: sideways to aim, up and down for distance. In survey, drag it anywhere'], ['← →', 'Turn your aim. Hold Shift for fine steps'], ['↑ ↓', 'Tilt the camera'], ['Wheel, Q E', 'Change club, or putt length'], ['Ctrl + wheel', 'Zoom. In survey, the wheel alone zooms'], ['Tab, 1–8', 'Change shot type'], ['W S', 'Topspin or backspin'], ['A D', 'Draw and hook, or fade and slice'], ['Z X', 'Target distance, within the club’s range. The meter marks the power it needs'], ['R', 'Centre the strike'], ['V', 'Survey the landing area, then the pin'], ['G', 'Glimpse: see where a perfect strike comes to rest. One per hole'], ['M', 'Mulligan, if allowed in Settings. Unlimited in practice and the tutorial'], ['Space', 'Address the ball']]],
   ['Mouse swing', [['Hold left button', 'Start the swing'], ['Pull down', 'Backswing. Further is more power'], ['Push up', 'Swing through the line, quick and straight'], ['Release early', 'Back off without hitting']]],
   ['Hold and release', [['Hold Space or left button', 'Charge power'], ['Release', 'Set power'], ['Press again', 'Strike as the ring meets the ball']]],
-  ['Any time', [['Hold F', 'Speed up the ball in flight'], ['Drag, wheel', 'Turn and zoom the camera while the ball flies'], ['Esc', 'Back, or pause']]],
+  ['Any time', [['Hold Space', 'Fast-forward the ball in flight, about 3×. Holding the mouse still does the same'], ['Drag, wheel', 'Turn and zoom the camera while the ball flies'], ['Esc', 'Back, or pause']]],
 ];
 
 const CONTROLS_TOUCH: [string, [string, string][]][] = [
   ['Aim', [['Drag', 'Sideways to aim, up and down to move the target closer or further'], ['− and +', 'Change club, or putt length'], ['Shot types', 'Tap one above the club'], ['Strike pad', 'Drag the dot for topspin, backspin, draw or fade. Double-tap to centre'], ['Survey', 'See the landing area, then the pin. Drag to place the target anywhere, then pinch to zoom'], ['Glimpse', 'See where a perfect strike comes to rest. One per hole']]],
   ['Swing', [['Address ball', 'Step up and get set'], ['Touch and hold', 'Anywhere on the screen to start the swing'], ['Pull down', 'Backswing. Further is more power'], ['Push up', 'Swing through the line, quick and straight'], ['Back', 'Step away without hitting']]],
-  ['Between shots', [['Straight on', 'Once the ball stops you are at it, ready for the next shot'], ['Drag', 'Look around while the ball flies'], ['Pause', 'The button at the top right']]],
+  ['Between shots', [['Straight on', 'Once the ball stops you are at it, ready for the next shot'], ['Hold', 'Hold the screen still while the ball flies to fast-forward about 3×'], ['Drag', 'Look around while the ball flies'], ['Pause', 'The button at the top right']]],
 ];
 
 export class UI {
@@ -109,7 +121,7 @@ export class UI {
       this.act.sound();
       this.handle(b.dataset.do!, b.dataset.v ?? '');
       // Keep Space and Enter free for the game after using a HUD button.
-      if (b.closest('#hud')) b.blur();
+      if (b.closest('#hud, #tut')) b.blur();
     });
     const pad = $('#pad');
     const set = (e: PointerEvent) => {
@@ -137,6 +149,16 @@ export class UI {
       case 'daily': this.act.daily(); break;
       case 'daily-result': this.dailyComplete(dateKey(), false); break;
       case 'practice': this.act.practice(); break;
+      case 'tutorial': this.closeModal(); this.act.tutorial('start'); break;
+      case 'tut-next': this.act.tutorial('next'); break;
+      case 'tut-back': this.act.tutorial('back'); break;
+      case 'tut-exit': this.act.tutorial('exit'); break;
+      case 'tset': {
+        const [k, val] = v.split('=');
+        (save.settings as unknown as Record<string, unknown>)[k] = val === 'true' ? true : val === 'false' ? false : val;
+        persist(); this.act.settings();
+        break;
+      }
       case 'home': this.act.quit(); break;
       case 'pause': this.act.pause(); break;
       case 'back-off': this.act.back(); break;
@@ -214,6 +236,7 @@ export class UI {
           <button class="main go fg-play" data-do="${done ? 'daily-result' : 'daily'}">${done ? 'Today’s result' : playing ? 'Resume daily' : 'Play daily'}${ARROW}</button>
           ${done ? '<button class="fg-ghost" data-do="practice">Practice</button>' : ''}
           <button class="fg-ghost" data-do="planets" data-v="${p.id}">Planets <span class="mono">${String(PLANETS.length).padStart(2, '0')}</span></button>
+          <button class="fg-ghost fg-tutorial" data-do="tutorial">Tutorial${save.tutorialDone ? '' : ' <span class="mono new">NEW</span>'}</button>
         </div>
       </section>
       <aside class="fg-coords mono" aria-hidden="true"><span>FG-SYS / ${p.name.toUpperCase()}</span><span>${gravity(p.gravity).toUpperCase()} · ${p.density}× AIR · ${dist(p.driverCarry).toUpperCase()} CARRY</span><span>BUILD ${VERSION}</span></aside>`, 'title-screen daily-screen orbit-screen');
@@ -275,8 +298,7 @@ export class UI {
         <div class="fg-dock-scroll">
           <p class="tele mono">${what}</p>
           <div class="fg-roster" role="group" aria-label="Golfer">${GOLFERS.map((q, i) => `<button data-do="golfer" data-v="${q.id}" aria-pressed="${q.id === g.id}"><span class="mono">${String(i + 1).padStart(2, '0')}</span>${q.name.split(' ')[0]}</button>`).join('')}</div>
-          <h1 class="fg-gname">${g.name}</h1>
-          <p class="fg-role mono">${g.role.toUpperCase()}</p>
+          <div class="fg-id"><h1 class="fg-gname">${g.name}</h1><p class="fg-role mono">${g.role.toUpperCase()}</p></div>
           <dl class="fg-stats mono">${bar('POWER', g.stats.power)}${bar('CONTROL', g.stats.control)}${bar('SPIN', g.stats.spin)}${bar('TOUCH', g.stats.touch)}</dl>
           <p class="fg-trait"><strong>${g.trait}</strong> ${g.traitDetail}</p>
           <p class="fg-bio">${g.bio}</p>
@@ -316,13 +338,14 @@ export class UI {
   }
 
   controls() {
-    this.modal(`<h2>Controls${touch ? ' · touch' : ''}</h2><div class="keys">${(touch ? CONTROLS_TOUCH : CONTROLS).map(([h, rows]) => `<section><h3>${h}</h3><dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl></section>`).join('')}</div><button class="main go" data-do="close">Done</button>`);
+    this.modal(`<h2>Controls${touch ? ' · touch' : ''}</h2><div class="keys">${(touch ? CONTROLS_TOUCH : CONTROLS).map(([h, rows]) => `<section><h3>${h}</h3><dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl></section>`).join('')}</div><div class="row-btns"><button data-do="tutorial">Play the tutorial</button></div><button class="main go" data-do="close">Done</button>`);
   }
 
   pause(mode = 'course') {
-    const leave = mode === 'daily' ? 'Leave. Progress is saved' : mode === 'practice' ? 'End practice' : 'Abandon round';
+    const leave = mode === 'daily' ? 'Leave. Progress is saved' : mode === 'practice' ? 'End practice' : mode === 'tutorial' ? 'Exit tutorial' : 'Abandon round';
+    const free = mode === 'practice' || mode === 'tutorial';
     this.show(`<div class="center"><h2>Paused</h2><nav>
-      <button class="main go" data-do="resume">Resume</button>${mode === 'practice' ? '<button data-do="restart">Restart hole</button>' : ''}<button data-do="controls">Controls</button>
+      <button class="main go" data-do="resume">Resume</button>${free ? '<button data-do="restart">Restart hole</button>' : ''}${mode === 'tutorial' ? '<button data-do="tutorial">Replay tutorial</button>' : ''}<button data-do="controls">Controls</button>
       <button data-do="settings">Settings</button><button data-do="quit">${leave}</button></nav></div>`, 'pause-screen');
   }
 
@@ -371,7 +394,42 @@ export class UI {
     $('#b-note').textContent = note;
   }
 
-  transit(to: string, sub: string) { $('#transit').innerHTML = to ? `<strong>${to}</strong><span>${sub}</span>` : ''; $('#transit').classList.toggle('on', !!to); }
+  /** The loading cover: dark, with the hole's name, a line of facts and a hairline that fills as it builds. */
+  transit(to: string, sub: string, meta: string[] = []) {
+    const t = $('#transit');
+    if (to) {
+      t.innerHTML = `<div class="tr-in"><p class="tr-meta mono">${meta.map((m) => `<span>${esc(m.toUpperCase())}</span>`).join('')}</p><strong>${esc(to)}</strong><span class="tr-sub">${esc(sub)}</span><i class="tr-line"><b></b></i></div>`;
+      t.classList.remove('done');
+    }
+    t.classList.toggle('on', !!to);
+  }
+  /** The hairline runs out to its end. */
+  transitDone() { $('#transit').classList.add('done'); }
+
+  private ffOn = false;
+  /** The fast-forward badge. */
+  ff(on: boolean) { if (on !== this.ffOn) { this.ffOn = on; $('#ff').classList.toggle('on', on); } }
+
+  /** The tutorial card, or nothing. */
+  tutorial(info: TutInfo | null) {
+    const el = $('#tut');
+    if (!info) { el.hidden = true; el.innerHTML = ''; return; }
+    const s = save.settings as unknown as Record<string, unknown>;
+    const drawer = info.settings ? `<div class="tut-set">${TUT_SETTINGS.map((o) => `<div class="tr"><div><strong>${o.label}</strong><p>${o.note}</p></div>
+      <div class="seg" role="group" aria-label="${o.label}">${o.options.map(([v, l]) => `<button data-do="tset" data-v="${o.key}=${v}" aria-pressed="${String(s[o.key]) === v}">${v === 'mouse' && touch ? 'Touch drag' : l}</button>`).join('')}</div></div>`).join('')}</div>` : '';
+    el.hidden = false;
+    el.classList.toggle('done', info.done);
+    el.innerHTML = `<div class="tut-head mono"><span>TUTORIAL</span><span>${String(info.n).padStart(2, '0')} / ${String(info.total).padStart(2, '0')}</span>${info.done ? '<b>✓</b>' : ''}</div>
+      <div class="tut-bar"><i style="width:${(info.n / info.total) * 100}%"></i></div>
+      <h3>${info.title}</h3><p>${info.text}</p>${drawer}
+      <div class="tut-nav"><button data-do="tut-exit" class="quiet">Exit</button><span></span>${info.canBack ? '<button data-do="tut-back">Back</button>' : ''}${info.canNext ? `<button data-do="tut-next" class="${info.done ? 'go' : ''}">Next</button>` : ''}</div>`;
+  }
+
+  tutorialDone(r: Round, name: string) {
+    const me = r.players[0].strokes;
+    this.show(`<div class="lower"><span class="kicker">Tutorial complete</span><h2>${name}</h2><p class="lead">${me} on a par ${r.def.par}, ${toPar(me - r.def.par)}. Nothing was scored.</p>
+      <nav class="row-btns"><button class="main go" data-do="daily">Play today’s daily</button><button data-do="tutorial">Replay tutorial</button><button data-do="home">Home</button></nav></div>`, 'hole-screen');
+  }
 
   say(who: string, text: string, ms = 5200) {
     const d = $('#line');

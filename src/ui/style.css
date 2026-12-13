@@ -238,12 +238,48 @@ input[type=range] { width: 210px; accent-color: var(--ink); }
 #prompt { position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); display: flex; gap: 8px; white-space: nowrap; }
 #prompt span { background: var(--panel); padding: 8px 14px; border-radius: var(--r); }
 #prompt kbd { margin: 0 7px 0 0; opacity: 1; font-weight: 600; }
-#transit { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; opacity: 0; transition: opacity .5s; text-shadow: 0 0 24px #000, 0 0 8px #000; }
-#transit.on { opacity: 1; }
-#transit strong { font-size: clamp(44px, 7vw, 104px); font-weight: 500; letter-spacing: -.04em; line-height: 1; font-stretch: 80%; }
-#transit span { font-size: 18px; margin-top: 10px; }
+/* Loading cover: dark, still, one hairline. */
+#transit { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; text-align: center; opacity: 0; visibility: hidden; pointer-events: none; background: radial-gradient(ellipse at 50% 42%, #0a1018 0%, #05070b 72%); transition: opacity .45s ease, visibility 0s linear .45s; }
+#transit.on { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity .3s ease; }
+.tr-in { display: grid; justify-items: center; gap: 12px; padding: 0 24px; max-width: min(720px, 100%); }
+.tr-meta { display: flex; flex-wrap: wrap; justify-content: center; font-size: 11px; color: var(--dim); letter-spacing: .22em; opacity: .85; }
+.tr-meta span + span::before { content: '·'; margin: 0 .9em; opacity: .5; }
+#transit strong { font-size: clamp(30px, 4.6vw, 54px); font-weight: 500; letter-spacing: -.03em; line-height: 1.05; font-stretch: 85%; }
+.tr-sub { font-size: 14px; color: var(--dim); }
+.tr-line { display: block; position: relative; width: min(220px, 60vw); height: 1px; margin-top: 18px; background: rgba(226, 236, 240, .14); overflow: hidden; }
+.tr-line b { position: absolute; inset: 0; background: var(--green); opacity: .8; transform-origin: 0 50%; transform: scaleX(0); animation: trfill 1.8s cubic-bezier(.2, .7, .2, 1) forwards; }
+#transit.done .tr-line b { animation: none; transform: scaleX(1); transition: transform .2s ease-out; }
+@keyframes trfill { to { transform: scaleX(.86); } }
+
+/* Fast-forward badge */
+#ff { position: absolute; top: 72px; right: 22px; display: flex; gap: 8px; align-items: center; padding: 6px 12px; font: 600 13px/1 var(--mono, ui-monospace, monospace); letter-spacing: .08em; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); opacity: 0; transform: translateY(-4px); transition: opacity .2s, transform .2s; pointer-events: none; }
+#ff span { color: var(--green); letter-spacing: -.05em; }
+#ff.on { opacity: 1; transform: none; }
+
+/* Tutorial card */
+#tut { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); width: min(430px, calc(100% - 700px)); min-width: 340px; max-height: calc(100% - 40px); overflow-y: auto; padding: 14px 16px 12px; background: rgba(7, 10, 14, .86); border: 1px solid var(--line); border-radius: var(--r); backdrop-filter: blur(8px); pointer-events: auto; touch-action: pan-y; }
+#tut[hidden] { display: none; }
+#tut.done { border-color: rgba(107, 240, 168, .5); }
+.tut-head { display: flex; gap: 10px; align-items: center; font-size: 10.5px; color: var(--dim); letter-spacing: .18em; }
+.tut-head span:first-child { color: var(--green); }
+.tut-head b { margin-left: auto; color: var(--green); font-size: 13px; letter-spacing: 0; }
+.tut-bar { height: 1px; margin: 8px 0 10px; background: rgba(226, 236, 240, .14); }
+.tut-bar i { display: block; height: 100%; background: var(--green); opacity: .8; transition: width .3s ease; }
+#tut h3 { font-size: 18px; font-weight: 500; letter-spacing: -.01em; }
+#tut p { margin-top: 5px; font-size: 14px; line-height: 1.4; color: var(--dim); }
+.tut-set { display: grid; gap: 10px; margin-top: 12px; }
+.tut-set .tr { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--hair, rgba(226, 236, 240, .14)); }
+.tut-set strong { font-size: 13.5px; font-weight: 600; }
+.tut-set p { margin-top: 2px; font-size: 12.5px; }
+.tut-set .seg { flex-wrap: wrap; }
+.tut-set .seg button { padding: 6px 11px; font-size: 13px; }
+.tut-nav { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.tut-nav span { flex: 1; }
+.tut-nav button { padding: 7px 14px; font-size: 13.5px; text-align: center; }
+.tut-nav .quiet { border-color: transparent; color: var(--dim); padding-left: 0; }
 
 @media (max-width: 1000px) {
+  #tut { top: 120px; }
   #hud .swing { bottom: 250px; width: 300px; }
   #hud .acts { bottom: 200px; }
   #line { top: 120px; }
@@ -431,8 +467,12 @@ button:disabled:hover { background: none; border-color: var(--line); }
   #toast { top: 30%; width: calc(100% - 24px); }
   #toast strong { font-size: 38px; }
   #toast span { font-size: 15px; }
-  #transit strong { font-size: 46px; }
-  #transit span { font-size: 15px; padding: 0 16px; }
+  #transit strong { font-size: 34px; }
+  .tr-sub { font-size: 13px; }
+  #tut { top: 112px; left: 8px; right: 8px; width: auto; min-width: 0; transform: none; max-height: calc(100% - 340px); padding: 11px 13px 10px; }
+  #tut h3 { font-size: 16px; } #tut p { font-size: 13px; }
+  #tut:not([hidden]) ~ #prompt { display: none; }
+  #ff { top: 56px; right: 8px; }
 
   .dc { padding: 8px; background: rgba(5, 7, 10, .45); }
   .dc-panel { width: 100%; padding: 18px 16px 16px; gap: 14px; }

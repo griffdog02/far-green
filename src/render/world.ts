@@ -70,28 +70,17 @@ const QUALITY = {
 
 const FinalShader = {
   uniforms: {
-    tDiffuse: { value: null }, uTime: U.uTime, uTripFx: { value: 0 }, uWarp: { value: 0 }, uFade: { value: 1 }, uExposure: { value: 1 }, uAspect: { value: 1 },
+    tDiffuse: { value: null }, uTime: U.uTime, uTripFx: { value: 0 }, uFade: { value: 1 }, uExposure: { value: 1 }, uAspect: { value: 1 },
   },
   vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
   fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse; uniform float uTime,uTripFx,uWarp,uFade,uExposure,uAspect; varying vec2 vUv; ${NOISE_GLSL}
+    uniform sampler2D tDiffuse; uniform float uTime,uTripFx,uFade,uExposure,uAspect; varying vec2 vUv; ${NOISE_GLSL}
     vec3 aces(vec3 x){ return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.); }
     void main(){
       vec2 c=vUv-.5; float r2=dot(c,c);
       vec2 uv=vUv+c*r2*uTripFx*.05*sin(uTime*.7)+vec2(sin(vUv.y*9.+uTime*.8),cos(vUv.x*8.+uTime*.6))*.0016*uTripFx;
-      float ca=.008*uTripFx*r2*4.+uWarp*.02;
+      float ca=.008*uTripFx*r2*4.;
       vec3 col=vec3(texture2D(tDiffuse,uv+c*ca).r,texture2D(tDiffuse,uv).g,texture2D(tDiffuse,uv-c*ca).b);
-      if(uWarp>0.){
-        // Transit: a corridor of doorways, seen from inside the jump.
-        vec2 p=c*vec2(uAspect,1.); p+=vec2(sin(uTime*.9),cos(uTime*.7))*.03; float tw=sin(uTime*.35)*.25; p=mat2(cos(tw),-sin(tw),sin(tw),cos(tw))*p;
-        vec2 q=abs(p)*vec2(1.5,1.); float m=max(q.x,q.y)+1e-3; float z=.35/m+uTime*3.2;
-        float id=floor(z), f=fract(z); float edge=smoothstep(.0,.05,f)*smoothstep(.2,.06,f);
-        float h=hash12(vec2(id,3.)); float side=q.x>q.y?p.y:p.x;
-        float streak=pow(vnoise(vec2(side/m*26.,id*.5)),9.)*1.6;
-        vec3 w=iris(id*.031+uTime*.05)*edge*(.4+h)*.95+vec3(.55,.8,.85)*streak*smoothstep(.02,.4,m);
-        w*=smoothstep(.015,.2,m); w+=vec3(.75,1.,.9)*exp(-m*22.)*1.6;
-        col=mix(col,w,smoothstep(0.,1.,uWarp));
-      }
       col=aces(col*uExposure*.82);
       col=pow(col,vec3(1./2.2));
       col*=1.-r2*.55;
@@ -206,12 +195,6 @@ export class World {
     this.composer.addPass(this.final);
     this.direct = !Q.bloom;
     if (this.vignette) this.vignette.style.display = this.direct ? 'block' : 'none';
-    if (this.direct) {
-      // A warp still runs through the composer; compile the orbit view for that path now rather than mid-transit.
-      this.renderer.setRenderTarget(this.composer.readBuffer);
-      this.renderer.compile(this.map.scene, this.map.camera);
-      this.renderer.setRenderTarget(null);
-    }
     const shadows = Q.shadow > 0;
     if (this.renderer.shadowMap.enabled !== shadows) {
       this.renderer.shadowMap.enabled = shadows;
@@ -244,7 +227,6 @@ export class World {
     this.final.uniforms.uAspect.value = w / h;
   }
 
-  set warp(v: number) { this.final.uniforms.uWarp.value = v; }
   set fade(v: number) { this.final.uniforms.uFade.value = v; }
 
   /** lookId is a key into LOOKS: the course's, or a boss hole's own. */
@@ -291,12 +273,6 @@ export class World {
     this.camera.lookAt(0, field.tee.y, -20);
     toneReady(this.scene);
     await this.renderer.compileAsync(this.scene, this.camera);
-    if (this.direct) {
-      // The arrival warp and auto-flight warps draw this scene through the composer: compile that variant too.
-      this.renderer.setRenderTarget(this.composer.readBuffer);
-      await this.renderer.compileAsync(this.scene, this.camera);
-      this.renderer.setRenderTarget(null);
-    }
   }
 
   private unload() {
@@ -426,7 +402,7 @@ export class World {
       this.sun.position.copy(this.sun.target.position).addScaledVector(U.uSunDir.value, 420);
     }
     if (++this.toneCheck % 60 === 0) toneReady(this.scene); // late additions, such as boss parts
-    if (this.direct && this.final.uniforms.uWarp.value <= 0.001) {
+    if (this.direct) {
       // Straight to the default framebuffer: native MSAA, no offscreen resolve, one pass.
       this.renderer.toneMappingExposure = this.final.uniforms.uExposure.value;
       this.renderer.setRenderTarget(null);

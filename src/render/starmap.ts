@@ -192,6 +192,11 @@ export class StarMap {
   private radius: Record<string, number> = {};
   private rots: { mesh: THREE.Object3D; u: { value: THREE.Matrix3 } }[] = [];
   private spin: { o: THREE.Object3D; s: number }[] = [];
+  /**
+   * Free spin from dragging: a world-space orientation laid over each body's own idle turn, so the planet can be
+   * turned any way. Kept per body, and eased back towards a slow drift after release.
+   */
+  private free = new Map<string, { q: THREE.Quaternion; w: THREE.Vector3; idle: number }>();
   private reticle = new THREE.Group();
   private reticleMats: THREE.LineBasicMaterial[] = [];
   private tickRing = new THREE.Group();
@@ -390,6 +395,46 @@ export class StarMap {
   /** The body the title screen frames: today's daily planet. */
   private get daily() { return dailyChallenge(dateKey()).planet.id; }
 
+  private freeOf(id: string) {
+    let f = this.free.get(id);
+    if (!f) { f = { q: new THREE.Quaternion(), w: new THREE.Vector3(), idle: 1 }; this.free.set(id, f); }
+    return f;
+  }
+  private get focusId() { return this.view === 'title' || !this.groups[this.view] ? this.daily : this.view; }
+
+  /** Turns the focused planet by a drag of (dx, dy) screen pixels: sideways about the view's up axis, up and down about its right axis. */
+  spinBy(dx: number, dy: number, dt: number) {
+    if (this.view === 'golfer') return;
+    const f = this.freeOf(this.focusId), k = 0.0065;
+    const cam = this.camera;
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion), right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
+    const axis = up.multiplyScalar(dx).addScaledVector(right, dy);
+    const ang = axis.length() * k;
+    if (ang > 1e-6) f.q.premultiply(new THREE.Quaternion().setFromAxisAngle(axis.normalize(), ang));
+    // Velocity for the fling on release, in the same view-relative terms, capped so a flick never sends it racing.
+    const v = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion).multiplyScalar(dx).addScaledVector(new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion), dy).multiplyScalar(k / Math.max(dt, 1 / 120));
+    f.w.lerp(v, 0.6);
+    if (f.w.length() > 7) f.w.setLength(7);
+    f.idle = 0;
+  }
+
+  releaseSpin() { /* inertia carries on in stepFree */ }
+
+  private stepFree(dt: number) {
+    for (const [id, f] of this.free) {
+      const speed = f.w.length();
+      if (speed > 1e-4) {
+        f.q.premultiply(new THREE.Quaternion().setFromAxisAngle(f.w.clone().normalize(), speed * dt));
+        f.w.multiplyScalar(Math.exp(-dt * 2.4));
+      }
+      f.idle = Math.min(1, f.idle + dt * 0.8);
+      const g = this.groups[id];
+      if (g) g.quaternion.copy(f.q);
+    }
+    // Idle turn slows while the player is spinning the planet and eases back afterwards.
+    void dt;
+  }
+
   show(view: string) { if (this.view === 'golfer' && view !== 'golfer') this.snap = true; this.view = view; }
   private ray = new THREE.Raycaster();
   /** The planet under a point in normalised device coordinates, if any. */
@@ -420,7 +465,12 @@ export class StarMap {
   }
 
   update(dt: number, time: number) {
-    for (const s of this.spin) s.o.rotation.y += dt * s.s;
+    for (const s of this.spin) {
+      let k = 1;
+      for (const [id, g] of Object.entries(this.groups)) if (s.o.parent === g) k = this.free.get(id)?.idle ?? 1;
+      s.o.rotation.y += dt * s.s * k;
+    }
+    this.stepFree(dt);
     for (const g of Object.values(this.groups)) g.updateMatrixWorld();
     for (const r of this.rots) r.u.value.setFromMatrix4(r.mesh.matrixWorld);
     if (this.moon) { const a = this.moonA - time * 0.01, R = this.radius.undertow * 1.9; this.moon.position.set(Math.cos(a) * R, Math.sin(a) * R * 0.22, Math.sin(a) * R); }

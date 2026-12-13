@@ -190,7 +190,8 @@ export class UI {
     }
   }
   get open() { return this.screen !== ''; }
-  get choosingPlanet() { return this.screen === 'planet-screen' ? this.pick.planet : null; }
+  get screenName() { return this.screen; }
+  get choosingPlanet() { return this.screen.includes('planet-screen') ? this.pick.planet : null; }
   /** A planet clicked in the 3D view. */
   pickPlanet(id: string) { if (id !== this.pick.planet) { this.act.sound(); this.planets(id); } }
   clear() { this.show('', ''); }
@@ -452,7 +453,7 @@ export class UI {
     if (!rec || rec.status !== 'done') { this.title(); return; }
     this.lastDaily = k;
     const ch = dailyChallenge(k), strokes = rec.strokes!, par = rec.par!, marks = rec.marks ?? [], streak = streakFrom(doneDays(), k);
-    this.cardText = formatScorecard({ dayNumber: ch.dayNumber, planet: ch.planet.name, hole: ch.hole.name, par, strokes, marks, streak, pickedUp: rec.pickedUp });
+    this.cardText = formatScorecard({ dayNumber: ch.dayNumber, planet: ch.planet.name, hole: ch.hole.name, par, strokes, marks, streak, pickedUp: rec.pickedUp, glimpses: rec.glimpses });
     const [name, diff] = scoreLine(strokes, par, rec.pickedUp).split(' (');
     const p = ch.planet, courses = COURSES.filter((c) => c.planet === p.id), holes = courses.reduce((a, c) => a + c.holes.length, 0), boss = bossFor(p.id);
     const owned = ownsPlanet(p.id);
@@ -488,7 +489,7 @@ export class UI {
     void leaderboard.board(k).then((b) => {
       const el = document.querySelector('#dc-board');
       if (!el) return;
-      el.innerHTML = b.entries.length ? b.entries.map((e, i) => `<li class="${e.you ? 'you' : ''}"><b>${i + 1}</b><span>${esc(e.name)}${e.you ? ' · you' : ''}</span><span class="bar">${e.marks.map((m) => MARK_GLYPH[m]).join('')}</span><strong>${e.strokes}</strong></li>`).join('')
+      el.innerHTML = b.entries.length ? b.entries.map((e, i) => `<li class="${e.you ? 'you' : ''}"><b>${i + 1}</b><span>${esc(e.name)}${e.you ? ' · you' : ''}</span><span class="bar">${e.marks.map((m) => MARK_GLYPH[m]).join('')}</span>${e.glimpses ? '<span class="gl" title="Glimpse used">🔮</span>' : ''}<strong>${e.strokes}</strong></li>`).join('')
         + (leaderboard.online ? '' : '<li class="muted">Only your score so far. Global and friend boards go live with sync.</li>') : '<li class="muted">No scores yet</li>';
     });
   }

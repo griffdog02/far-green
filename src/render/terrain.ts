@@ -1,12 +1,14 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { newSample, type Field } from '../sim/field';
 import { clamp, smooth } from '../sim/math';
 import { hook, NOISE_GLSL, U, type Look } from './atmo';
 
 const N = 32; // cells per tile edge
-const V = N + 1;
 
-interface Tile { x: number; z: number; size: number; kids?: Tile[]; h?: Float32Array }
+interface Tile { x: number; z: number; size: number; kids?: Tile[]; h?: Float32Array; n?: number }
+/** Far tiles, which only ever show as distant silhouette, use half as many cells per edge. */
+const FAR_TILE = 200;
 
 export const terrainUniforms = {
   /** Green-reading overlay strength */
@@ -33,15 +35,19 @@ export class Terrain {
   private root: Tile;
   private mat: THREE.Material;
   private index: THREE.BufferAttribute;
+  private indexFar: THREE.BufferAttribute;
   private shadeGrid!: Float32Array;
   private G = 220;
+  /** Leaf tiles built, for the perf readout. */
+  tiles = 0;
 
   constructor(private field: Field, private look: Look, private detail: number) {
     const b = field.bounds, s = field.planet.scale;
     const size = Math.max(b.x1 - b.x0, b.z1 - b.z0) + 1700 * s;
     this.root = { x: (b.x0 + b.x1) / 2 - size / 2, z: (b.z0 + b.z1) / 2 - size / 2, size };
     this.mat = this.material();
-    this.index = this.makeIndex();
+    this.index = this.makeIndex(N);
+    this.indexFar = this.makeIndex(N / 2);
   }
 
   async build(slice: Slicer) {
@@ -54,7 +60,25 @@ export class Terrain {
       t.kids.forEach(split);
     };
     split(this.root);
-    for (const t of leaves) { this.group.add(this.tile(t)); await slice.tick(); }
+    // Tiles are merged into a 4x4 grid of chunks: a handful of draw calls for the whole ground instead of one per
+    // tile, while chunks behind the camera are still culled.
+    const K = 4, cs = this.root.size / K, quads: THREE.BufferGeometry[][] = Array.from({ length: K * K }, () => []);
+    for (const t of leaves) {
+      const q = clamp(Math.floor((t.x + t.size / 2 - this.root.x) / cs), 0, K - 1) + clamp(Math.floor((t.z + t.size / 2 - this.root.z) / cs), 0, K - 1) * K;
+      quads[q].push(this.tile(t));
+      await slice.tick();
+    }
+    for (const list of quads) {
+      if (!list.length) continue;
+      const g = mergeGeometries(list)!;
+      list.forEach((x) => x.dispose());
+      g.computeBoundingSphere();
+      const m = new THREE.Mesh(g, this.mat);
+      m.receiveShadow = true;
+      m.matrixAutoUpdate = false;
+      this.group.add(m);
+    }
+    this.tiles = leaves.length;
     return this;
   }
 
@@ -62,10 +86,13 @@ export class Terrain {
   private cellFor(t: Tile): number {
     const f = this.field, s = f.planet.scale, cx = t.x + t.size / 2, cz = t.z + t.size / 2, r = t.size * 0.71;
     const near = (x: number, z: number) => Math.max(0, Math.hypot(cx - x, cz - z) - r);
-    const green = 0.42 + Math.max(0, near(f.greenC.x, f.greenC.z) - 22) * 0.05;
-    const tee = 0.6 + Math.max(0, near(0, 0) - 10) * 0.06;
-    const line = 0.95 * s + Math.max(0, f.edge(cx, cz) - r) * 0.036;
-    return Math.min(green, tee, line) * this.detail;
+    // Fine where the ball is played; away from the line of play the cells grow quickly, since far ground only
+    // shows as silhouette and shading.
+    const green = 0.42 + Math.max(0, near(f.greenC.x, f.greenC.z) - 16) * 0.09;
+    const tee = 0.6 + Math.max(0, near(0, 0) - 10) * 0.1;
+    const line = 0.95 * s + Math.max(0, f.edge(cx, cz) - r) * 0.075;
+    // The green keeps most of its resolution on every tier: its slopes are what a putt is read from.
+    return Math.min(green * Math.min(this.detail, 2.1), Math.min(tee, line) * this.detail);
   }
 
   /** Low-resolution height grid, marched towards the sun for soft baked dune shadows. */
@@ -105,7 +132,9 @@ export class Terrain {
     return (g(0, 0) * (1 - u) + g(1, 0) * u) * (1 - v) + (g(0, 1) * (1 - u) + g(1, 1) * u) * v;
   }
 
-  private tile(t: Tile): THREE.Mesh {
+  private tile(t: Tile): THREE.BufferGeometry {
+    const N = t.size >= FAR_TILE ? 16 : 32, V = N + 1;
+    t.n = N;
     const c = t.size / N, s = newSample(), W = V + 2;
     const H = new Float32Array(W * W);
     const total = V * V + V * 4;
@@ -144,15 +173,12 @@ export class Terrain {
     g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     g.setAttribute('aSdf', new THREE.BufferAttribute(sdf, 4));
     g.setAttribute('aMis', new THREE.BufferAttribute(mis, 3));
-    g.setIndex(this.index);
-    const m = new THREE.Mesh(g, this.mat);
-    m.receiveShadow = true;
-    m.matrixAutoUpdate = false;
-    return m;
+    g.setIndex(N === 32 ? this.index : this.indexFar);
+    return g;
   }
 
-  private makeIndex(): THREE.BufferAttribute {
-    const ix: number[] = [];
+  private makeIndex(N: number): THREE.BufferAttribute {
+    const V = N + 1, ix: number[] = [];
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       const a = j * V + i, b = a + 1, c = a + V, d = c + 1;
       ix.push(a, c, b, b, c, d);
@@ -173,7 +199,7 @@ export class Terrain {
       const h = t.size / 2;
       t = t.kids[(x >= t.x + h ? 1 : 0) + (z >= t.z + h ? 2 : 0)];
     }
-    const H = t.h!;
+    const H = t.h!, N = t.n ?? 32, V = N + 1;
     const u = clamp(((x - t.x) / t.size) * N, 0, N - 1e-4), v = clamp(((z - t.z) / t.size) * N, 0, N - 1e-4);
     const i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j, k = j * V + i;
     return a + b < 1

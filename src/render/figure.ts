@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clamp, lerp, smooth } from '../sim/math';
 import type { HeadShape } from '../sim/types';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { glow, std } from './atmo';
 
 export interface Section { z: number; w: number; h: number; y?: number; n?: number }
@@ -142,6 +143,10 @@ export class Figure {
     this.root.scale.setScalar((st.height ?? 1.78) / 1.78);
     this.setClub(0.7, false);
     this.pose(0);
+    // Parts that never move relative to their group are merged per material: about a dozen draw calls per figure
+    // instead of sixty. Arms and the club stay separate because the swing poses them every frame.
+    const moving = new Set<THREE.Object3D>(this.arms.flatMap((a) => Object.values(a)));
+    for (const g of [this.root, this.torso, this.head]) mergeStatic(g, moving);
   }
 
   private buildHead(st: FigureStyle, dark: THREE.Material, trim: THREE.Material, suit: THREE.Material) {
@@ -274,5 +279,31 @@ export class Figure {
   dispose() {
     this.root.traverse((o) => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });
     this.root.removeFromParent();
+  }
+}
+
+/** Merges a group's direct, static mesh children by material, baking their local transforms into the geometry. */
+function mergeStatic(group: THREE.Object3D, keep: Set<THREE.Object3D>) {
+  const bins = new Map<THREE.Material, THREE.Mesh[]>();
+  for (const o of group.children) {
+    if (!(o instanceof THREE.Mesh) || keep.has(o) || Array.isArray(o.material) || o.children.length) continue;
+    const list = bins.get(o.material);
+    if (list) list.push(o); else bins.set(o.material, [o]);
+  }
+  for (const [m, list] of bins) {
+    if (list.length < 2) continue;
+    const geos = list.map((o) => {
+      o.updateMatrix();
+      const g = (o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone()).applyMatrix4(o.matrix);
+      for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+      return g;
+    });
+    const merged = mergeGeometries(geos);
+    geos.forEach((g) => g.dispose());
+    if (!merged) continue;
+    const mesh = new THREE.Mesh(merged, m);
+    mesh.castShadow = list.some((o) => o.castShadow);
+    for (const o of list) { group.remove(o); o.geometry.dispose(); }
+    group.add(mesh);
   }
 }

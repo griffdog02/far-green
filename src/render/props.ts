@@ -19,7 +19,7 @@ export class Props {
   constructor(private field: Field, private look: Look, private density: number) {}
 
   async build(terrain: Terrain, slice: Slicer) {
-    const stone = std({ color: this.field.planet.id === 'vitrine' ? '#0d0e13' : '#1a2024', roughness: 0.16, metalness: 0.55 });
+    const stone = std({ color: this.field.planet.scatter?.stone ?? (this.field.planet.id === 'vitrine' ? '#0d0e13' : '#1a2024'), roughness: 0.16, metalness: 0.55 });
     const pale = std({ color: '#d8d2c6', roughness: 0.55 });
     const concrete = std({ color: '#8f8c86', roughness: 0.9 });
     const dark = std({ color: '#121418', roughness: 0.6, metalness: 0.4 });
@@ -224,7 +224,9 @@ export class Props {
 
   /** Instanced ground cover: glass shards on Vitrine, reeds on Undertow. */
   private async scatter(terrain: Terrain, slice: Slicer) {
-    const f = this.field, s = f.planet.scale, fen = f.planet.terrain.kind === 'fen';
+    const f = this.field, s = f.planet.scale, sc = f.planet.scatter;
+    if (sc?.cover === 'none') return;
+    const fen = sc ? sc.cover === 'reed' : f.planet.terrain.kind === 'fen';
     const r = rng(f.hole.seed + 77), sm = newSample();
     const max = Math.round((fen ? 26000 : 3800) * this.density);
     const g = fen ? blade() : new THREE.OctahedronGeometry(0.5, 0).scale(0.35, 1.6, 0.35);
@@ -236,7 +238,7 @@ export class Props {
         sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uTip; varying float vT;')
           .replace('#include <emissivemap_fragment>', 'diffuseColor.rgb*=.25+.9*vT; totalEmissiveRadiance+=uTip*smoothstep(.86,1.,vT)*.5;');
       })
-      : std({ color: '#b7c4d6', roughness: 0.05, metalness: 0.85 });
+      : std({ color: sc?.coverCol ?? '#b7c4d6', roughness: 0.05, metalness: 0.85 });
     const inst = new THREE.InstancedMesh(g, mat, max);
     const o = new THREE.Object3D(), c = new THREE.Color();
     let n = 0;

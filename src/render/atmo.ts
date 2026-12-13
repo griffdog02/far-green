@@ -72,6 +72,35 @@ export const LOOKS: Record<string, Look> = {
   } as Look,
 };
 
+
+// Expansion planets: one palette per planet, a different time of day per course.
+const HEARTH = { wild: ['#1a1414', '#0b0809'], rough: '#241b19', fair: ['#3b2c27', '#33251f'], green: '#c9733a', sand: '#5a4a44', liquid: '#ff5a1c', waves: 0.2, glow: '#ff8a3c', lamp: '#ffb35c', stars: 0.8 } satisfies Partial<Look>;
+const ORCHARD = { wild: ['#0d3a32', '#082520'], rough: '#14473b', fair: ['#2a7a5e', '#236b52'], green: '#5fd6a0', sand: '#d9b77a', liquid: '#2a1a08', waves: 0.6, glow: '#ffb070', lamp: '#ffd27a', stars: 0.5 } satisfies Partial<Look>;
+const TETHER = { wild: ['#2a3038', '#191d24'], rough: '#343c46', fair: ['#4f5c6b', '#46525f'], green: '#3fc6d8', sand: '#7a8796', liquid: '#03121a', waves: 0.3, glow: '#5fe6ff', lamp: '#a98bff', stars: 1 } satisfies Partial<Look>;
+const LULL = { wild: ['#e6e2ee', '#b9b6cc'], rough: '#d2cfe0', fair: ['#a9b8c9', '#9caebf'], green: '#8fd6c0', sand: '#efe9f6', liquid: '#cfcde0', waves: 0.05, glow: '#b7a6ff', lamp: '#d9cfff', stars: 0.6 } satisfies Partial<Look>;
+const ALOFT = { wild: ['#7f8fa3', '#5c6b80'], rough: '#8fa0b2', fair: ['#6f9a7f', '#628d73'], green: '#5fc690', sand: '#e9dcc0', liquid: '#e8eef6', waves: 0.15, glow: '#ffcf5c', lamp: '#ffe2a8', stars: 0.2 } satisfies Partial<Look>;
+const lk = (base: Partial<Look>, sun: [number, number], sunCol: string, zenith: string, mid: string, horizon: string, fog: [number, number, number, number], moonCol: string, tone: number, extra: Partial<Look> = {}): Look =>
+  ({ ...base, sun, sunCol, sunPower: 2.6, zenith, mid, horizon, fog, door: 0, moon: [-40, 22, 0.12], moonCol, aurora: 0, ambient: 0.9, exposure: 1.1, tone, ...extra }) as Look;
+Object.assign(LOOKS, {
+  cinderfall: lk(HEARTH, [30, 10], '#ffb98a', '#0a0608', '#3a1a1a', '#a2452a', [0.0016, -3, 0.03, 0.97], '#ff9a6a', 38.9),
+  glassworks: lk(HEARTH, [-60, 6], '#ff9a6a', '#07050a', '#2a1420', '#7a3222', [0.0019, -3, 0.03, 0.97], '#ffb08a', 36.7, { aurora: 0.2 }),
+  ashfall: lk(HEARTH, [120, 18], '#ffd0a8', '#120a0a', '#4a2a24', '#b0624a', [0.0022, -3, 0.028, 0.97], '#e8b49a', 41.2),
+  canopy: lk(ORCHARD, [40, 24], '#fff0c8', '#06201e', '#1f5a52', '#e0b98a', [0.0018, 0, 0.03, 0.97], '#ffd8a8', 49, { exposure: 1.15 }),
+  terraces: lk(ORCHARD, [-30, 14], '#ffd8a8', '#0a1a22', '#2a5a5a', '#f0a87a', [0.002, 0, 0.03, 0.97], '#ffc8a0', 46.2),
+  bloomvault: lk(ORCHARD, [150, 5], '#ffb880', '#04100f', '#123a36', '#8a5a4a', [0.0024, 0, 0.035, 0.98], '#ffd27a', 43.6, { aurora: 0.6, exposure: 1.3 }),
+  drydock: lk(TETHER, [50, 20], '#e8f4ff', '#02040a', '#1a2440', '#5a6a8a', [0.0007, -6, 0.02, 0.96], '#a98bff', 55, { stars: 1, moon: [-30, 30, 0.3] }),
+  relay: lk(TETHER, [-70, 12], '#d8e8ff', '#03030a', '#221c40', '#6a5a9a', [0.0008, -6, 0.02, 0.96], '#5fe6ff', 51.9, { moon: [20, 26, 0.22] }),
+  ringyard: lk(TETHER, [140, 30], '#f4f8ff', '#010208', '#141c30', '#3a4a6a', [0.0006, -6, 0.02, 0.96], '#cfe8ff', 58.3, { moon: [-60, 18, 0.4] }),
+  sanctum: lk(LULL, [30, 30], '#fff8f0', '#4a4870', '#9a96c0', '#e8e2f0', [0.0024, -5, 0.025, 0.95], '#ffffff', 61.7, { exposure: 0.95, ambient: 1.1 }),
+  monoliths: lk(LULL, [-50, 18], '#f0e8ff', '#3a3868', '#8a86b8', '#ddd6ec', [0.0026, -5, 0.025, 0.95], '#e8f0ff', 58.3, { exposure: 0.95, ambient: 1.1 }),
+  mistgarden: lk(LULL, [150, 12], '#ffe8f0', '#2e2c58', '#7a76aa', '#d0c8e4', [0.003, -5, 0.025, 0.96], '#d8f0e8', 55, { exposure: 1, ambient: 1.1 }),
+  spireline: lk(ALOFT, [40, 34], '#fff6e0', '#1c3c6a', '#5a8ac0', '#e0ecf8', [0.0012, 0, 0.02, 0.95], '#ffffff', 65.4, { ambient: 1.1 }),
+  clouddeck: lk(ALOFT, [-40, 20], '#ffe8c0', '#24406a', '#6a94c4', '#f4e4cc', [0.0014, 0, 0.02, 0.95], '#ffffff', 61.7, { ambient: 1.1 }),
+  zenith: lk(ALOFT, [160, 10], '#ffc890', '#101c3a', '#40608a', '#f0b890', [0.0016, 0, 0.02, 0.95], '#ffe0c0', 55, { ambient: 1 }),
+  annex: { ...LOOKS.gallery, sun: [-20, 18], sunCol: '#fff0e0', zenith: '#0a1030', mid: '#4a5a8c', horizon: '#c8c0d8', moon: [50, 28, 0.15], moonCol: '#b0c0e0', tone: 52 } as Look,
+  floodgate: { ...LOOKS.lowtide, sun: [70, 12], sunCol: '#c8e0f0', zenith: '#06101a', mid: '#1c3444', horizon: '#5a7478', lamp: '#7df0d8', tone: 43.6 } as Look,
+});
+
 const dir = (az: number, el: number) => {
   const a = THREE.MathUtils.degToRad(az), e = THREE.MathUtils.degToRad(el);
   return new THREE.Vector3(Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e));

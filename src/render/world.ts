@@ -10,6 +10,7 @@ import { BossView } from './boss';
 import { applyLook, glow, LOOKS, makeLiquid, makeSky, NOISE_GLSL, std, U, type Look } from './atmo';
 import { Figure } from './figure';
 import { Props } from './props';
+import { Quirks } from './quirks';
 import { Ribbon } from './ribbon';
 import { StarMap } from './starmap';
 import { Slicer, Terrain, terrainUniforms } from './terrain';
@@ -130,6 +131,7 @@ export class World {
   private sky = makeSky();
   private hole = new THREE.Group();
   private props: Props | null = null;
+  private quirks: Quirks | null = null;
   private liquid: THREE.Mesh | null = null;
   private field: Field | null = null;
   private ball: THREE.Mesh;
@@ -252,6 +254,8 @@ export class World {
     this.hole.add(this.terrain.group);
     this.props = await new Props(field, this.look, Q.density).build(this.terrain, slice);
     this.hole.add(this.props.group);
+    this.quirks = new Quirks(field, this.look, (x, z) => this.terrain!.meshHeight(x, z));
+    this.hole.add(this.quirks.group);
     this.liquid = makeLiquid(this.look);
     this.hole.add(this.liquid);
     this.buildPin(field);
@@ -280,6 +284,8 @@ export class World {
     this.boss = null;
     this.terrain?.dispose();
     this.props?.dispose();
+    this.quirks?.dispose();
+    this.quirks = null;
     this.golfer?.dispose();
     this.host?.dispose();
     this.env?.dispose();
@@ -377,6 +383,7 @@ export class World {
       this.final.uniforms.uExposure.value = this.look.exposure;
       if (this.liquid) { this.liquid.position.set(this.camera.position.x, U.uLiquid.value, this.camera.position.z); }
       this.props?.update(dt, clock, this.time);
+      this.quirks?.update(this.time);
       this.boss?.update(dt, this.coreClock, this.time, this.bossHp);
       this.host?.idle(this.time);
       const d = this.camera.position.distanceTo(this.ballPos);

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GOLFERS } from '../data/golfers';
+import { COURSES } from '../data/courses';
 import { dailyChallenge, dateKey } from '../sim/daily';
 import { phone } from '../device';
 import { U } from './atmo';
@@ -25,7 +26,7 @@ const VERT = 'varying vec3 vObj,vW; void main(){ vObj=position; vec4 w=modelMatr
 
 interface BodyLook {
   id: string; radius: number; atmo: string; atmo2: string; shell: number; haze: number;
-  surface: string; bake: string; ring?: { tilt: THREE.Euler; inner: number; outer: number }; clouds?: boolean; moon?: boolean;
+  surface: string; bake: string; glowCol?: string; single?: boolean; ring?: { tilt: THREE.Euler; inner: number; outer: number }; clouds?: boolean; moon?: boolean;
 }
 
 const COMMON = /* glsl */ `
@@ -183,6 +184,29 @@ void main(){
   gl_FragColor=vec4(col*d*.7,d*.26*(.6+.4*edge));
 }`;
 
+
+/** One equirectangular map per expansion planet: albedo in rgb, a glow mask in alpha (ember seams, blooms, relay lines). */
+const v3 = (h: string) => { const c = new THREE.Color(h); return 'vec3(' + [c.r, c.g, c.b].map((x) => x.toFixed(4)).join(',') + ')'; };
+interface Palette { a: string; b: string; c: string; kind: 'seams' | 'terraces' | 'grid' | 'pale' | 'clouds' }
+const PALETTES: Record<string, Palette> = {
+  hearth: { a: '#0b0809', b: '#2a1f1d', c: '#ff7a2c', kind: 'seams' },
+  orchard: { a: '#06302a', b: '#1f6a52', c: '#ffb070', kind: 'terraces' },
+  tether: { a: '#1b2129', b: '#4d5a68', c: '#5fe6ff', kind: 'grid' },
+  lull: { a: '#a9a6bd', b: '#ece8f2', c: '#b7a6ff', kind: 'pale' },
+  aloft: { a: '#3c5a78', b: '#f2f5fa', c: '#ffcf5c', kind: 'clouds' },
+};
+function genericBake(p: Palette): string {
+  const glow = {
+    seams: 'vec2 v=vor(n*6.); float g=1.-smoothstep(0.,.05,v.y); g*=smoothstep(.35,.6,fbm3(n*3.)); float m=fbm(n*3.);',
+    terraces: 'float m=fbm(n*2.5); float g=pow(.5+.5*sin(m*90.),14.)*smoothstep(.45,.6,m);',
+    grid: 'float m=fbm(n*3.); vec2 q=vec2(atan(n.z,n.x)*12.,asin(n.y)*12.); vec2 f=abs(fract(q)-.5); float g=(1.-smoothstep(.0,.03,min(f.x,f.y)))*smoothstep(.5,.6,fbm3(n*4.));',
+    pale: 'float m=fbm(n*2.2); vec2 v=vor(n*4.); float g=(1.-smoothstep(0.,.025,v.y))*.6;',
+    clouds: 'float m=fbm(vec3(n.x*3.,n.y*9.,n.z*3.)); float g=0.;',
+  }[p.kind];
+  return 'void main(){ vec3 n=dirOf(vUv); ' + glow + ' vec3 col=mix(' + v3(p.a) + ',' + v3(p.b) + ',smoothstep(.3,.75,m)); gl_FragColor=vec4(col,g); }';
+}
+const GENERIC = 'uniform vec3 uGlowCol;\nvoid main(){\n  vec3 n=normalize(vObj); vec4 A=texture2D(tA,eq(n));\n  vec3 Ns=normalize(uRot*n), V=normalize(cameraPosition-vW), L=uSun;\n  float ls=dot(Ns,L), day=smoothstep(-.03,.16,ls);\n  vec3 lit=A.rgb*max(ls,0.)*day*1.5+A.rgb*.012;\n  lit+=uGlowCol*A.a*(.25+1.4*(1.-day))*(.8+.2*sin(uTime*.7+n.x*20.));\n  lit+=uAtm2*exp(-pow(ls/.09,2.))*.06;\n  float limb=pow(1.-max(dot(Ns,V),0.),2.8);\n  lit=mix(lit,uAtm*1.1,limb*smoothstep(-.3,.55,ls)*.5);\n  gl_FragColor=vec4(lit,1.);\n}';
+
 /** Orbit view used by the title, planet, course and golfer screens. */
 export class StarMap {
   readonly scene = new THREE.Scene();
@@ -198,6 +222,12 @@ export class StarMap {
    */
   private free = new Map<string, { q: THREE.Quaternion; w: THREE.Vector3; idle: number }>();
   private reticle = new THREE.Group();
+  /** Sky and stars, kept centred on the camera so far bodies never see the star sphere up close. */
+  private skyRoot = new THREE.Group();
+  /** Course pins on each surface, and the pin a planet is turning to face. */
+  private pins = new Map<string, { course: string; dir: THREE.Vector3; group: THREE.Group; ring: THREE.Mesh; core: THREE.Mesh; stem: THREE.Mesh; k: number }[]>();
+  private pinTarget = new Map<string, THREE.Vector3>();
+  private selected = new Map<string, string>();
   private reticleMats: THREE.LineBasicMaterial[] = [];
   private tickRing = new THREE.Group();
   private figures = new Map<string, Figure>();
@@ -229,6 +259,20 @@ export class StarMap {
     const und = vit.clone().addScaledVector(this.camDir, -170).addScaledVector(right, -105).add(new THREE.Vector3(0, 46, 0));
     this.addBody({ id: 'vitrine', radius: 9, atmo: '#bfe6ff', atmo2: '#7fd6ff', shell: 1.035, haze: 3.2, surface: VITRINE, bake: VITRINE_BAKE, ring: { tilt: new THREE.Euler(1.2, 0.25, 0.32), inner: 1.6, outer: 2.15 } }, vit);
     this.addBody({ id: 'undertow', radius: 11.5, atmo: '#3fe0b4', atmo2: '#4a52ff', shell: 1.055, haze: 3.6, surface: UNDERTOW, bake: UNDERTOW_BAKE, clouds: true, moon: true }, und);
+    // The expansion bodies stand further out along the view, each well off to one side so none crosses another's frame.
+    const up = new THREE.Vector3(0, 1, 0);
+    const far: [string, number, string, string, number, number, number, boolean?][] = [
+      ['hearth', 8.5, '#ff8a4c', '#ff3c1c', -330, 120, -40],
+      ['orchard', 10, '#7ff0c8', '#ffb070', -480, -150, 70],
+      ['tether', 8, '#8fe8ff', '#a98bff', -640, 170, 90],
+      ['lull', 9.5, '#e2dcff', '#9ff0d0', -800, -190, -60],
+      ['aloft', 10.5, '#bfe2ff', '#ffd88a', -960, 60, 140, true],
+    ];
+    for (const [id, radius, atmo, atmo2, d, r, u, clouds] of far) {
+      const at = vit.clone().addScaledVector(this.camDir, d).addScaledVector(right, r).addScaledVector(up, u);
+      this.addBody({ id, radius, atmo, atmo2, shell: 1.045, haze: 3.4, surface: GENERIC, bake: genericBake(PALETTES[id]), glowCol: PALETTES[id].c, single: true, clouds }, at);
+    }
+    for (const c of COURSES) this.addPin(c.planet, c.id, c.pin.lat, c.pin.lon);
     this.buildReticle();
     this.buildSky();
 
@@ -265,9 +309,10 @@ export class StarMap {
     const ringN = new THREE.Vector3(0, 0, 1).applyEuler(look.ring?.tilt ?? new THREE.Euler()).normalize();
     const rot = { value: new THREE.Matrix3() };
     const u = this.uniforms(look.id, look, at, rot, ringN);
-    const rtA = this.target(this.texW), rtB = this.target(this.texW);
-    this.bakes.push({ frag: look.bake, rt: rtA, out: 0 }, { frag: look.bake, rt: rtB, out: 1 });
-    const surf = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), new THREE.ShaderMaterial({ uniforms: { ...u, tA: { value: rtA.texture }, tB: { value: rtB.texture } }, vertexShader: VERT, fragmentShader: NOISE3 + COMMON + EQ + look.surface }));
+    const rtA = this.target(look.single ? this.texW / 2 : this.texW), rtB = look.single ? rtA : this.target(this.texW);
+    this.bakes.push({ frag: look.bake, rt: rtA, out: 0 });
+    if (!look.single) this.bakes.push({ frag: look.bake, rt: rtB, out: 1 });
+    const surf = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), new THREE.ShaderMaterial({ uniforms: { ...u, tA: { value: rtA.texture }, tB: { value: rtB.texture }, uGlowCol: { value: new THREE.Color(look.glowCol ?? '#ffffff') } }, vertexShader: VERT, fragmentShader: NOISE3 + COMMON + EQ + look.surface }));
     surf.scale.setScalar(look.radius); surf.rotation.z = 0.12; g.add(surf);
     this.bodies[look.id] = surf; this.rots.push({ mesh: surf, u: rot }); this.spin.push({ o: surf, s: 0.01 });
     if (look.clouds) {
@@ -361,7 +406,7 @@ export class StarMap {
       vertexShader: 'varying vec3 vObj; void main(){ vObj=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
       fragmentShader: EQ + 'varying vec3 vObj; void main(){ gl_FragColor=vec4(texture2D(tA,eq(normalize(vObj))).rgb,1.); }',
     }));
-    this.scene.add(sky);
+    this.skyRoot.add(sky);
     const N = 6000, pos = new Float32Array(N * 3), col = new Float32Array(N * 3), size = new Float32Array(N), ph = new Float32Array(N);
     const temps = [[0.7, 0.8, 1], [0.88, 0.93, 1], [1, 1, 1], [1, 0.93, 0.82], [1, 0.8, 0.62]];
     const v = new THREE.Vector3(), bandN = new THREE.Vector3(0.3, 1, -0.2).normalize();
@@ -389,7 +434,8 @@ export class StarMap {
       fragmentShader: 'varying vec3 vC; varying float vS; void main(){ vec2 p=gl_PointCoord-.5; float big=step(4.,vS); float k=mix(1.,3.,big); float d=length(p)*2.*k; float a=exp(-d*d*3.5); if(big>0.){ vec2 q=abs(p)*2.; a+=(exp(-q.x*55.)*exp(-q.y*5.)+exp(-q.y*55.)*exp(-q.x*5.))*.55; } gl_FragColor=vec4(vC*a,1.); }',
     }));
     stars.frustumCulled = false;
-    this.scene.add(stars);
+    this.skyRoot.add(stars);
+    this.scene.add(this.skyRoot);
   }
 
   /** The body the title screen frames: today's daily planet. */
@@ -406,6 +452,7 @@ export class StarMap {
   spinBy(dx: number, dy: number, dt: number) {
     if (this.view === 'golfer') return;
     const f = this.freeOf(this.focusId), k = 0.0065;
+    this.pinTarget.delete(this.focusId);
     const cam = this.camera;
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion), right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
     const axis = up.multiplyScalar(dx).addScaledVector(right, dy);
@@ -427,7 +474,8 @@ export class StarMap {
         f.q.premultiply(new THREE.Quaternion().setFromAxisAngle(f.w.clone().normalize(), speed * dt));
         f.w.multiplyScalar(Math.exp(-dt * 2.4));
       }
-      f.idle = Math.min(1, f.idle + dt * 0.8);
+      const tgt = this.pinTarget.get(id);
+      if (tgt) { f.idle = 0; f.w.multiplyScalar(Math.exp(-dt * 8)); f.q.slerp(this.facing(id, tgt), 1 - Math.exp(-dt * 4.5)); } else f.idle = Math.min(1, f.idle + dt * 0.8);
       const g = this.groups[id];
       if (g) g.quaternion.copy(f.q);
     }
@@ -435,7 +483,60 @@ export class StarMap {
     void dt;
   }
 
-  show(view: string) { if (this.view === 'golfer' && view !== 'golfer') this.snap = true; this.view = view; }
+  /** A course pin: a thin radial beacon with a ring and a lit cap, parented to the surface so it turns with it. */
+  private addPin(planetId: string, courseId: string, lat: number, lon: number) {
+    const body = this.bodies[planetId];
+    if (!body) return;
+    const la = THREE.MathUtils.degToRad(lat), lo = THREE.MathUtils.degToRad(lon);
+    const dir = new THREE.Vector3(Math.cos(la) * Math.cos(lo), Math.sin(la), Math.cos(la) * Math.sin(lo));
+    const group = new THREE.Group();
+    group.position.copy(dir);
+    group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+    const mat = (c: string, o: number) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, depthWrite: false, fog: false, blending: THREE.AdditiveBlending });
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.16, 6).translate(0, 0.08, 0), mat('#dffcff', 0.85));
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.03, 0.038, 40).rotateX(-Math.PI / 2).translate(0, 0.004, 0), mat('#6bf0a8', 0.9));
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.014, 0).translate(0, 0.17, 0), mat('#ffffff', 1));
+    group.add(stem, ring, core);
+    body.add(group);
+    const list = this.pins.get(planetId) ?? [];
+    list.push({ course: courseId, dir, group, ring, core, stem, k: 0 });
+    this.pins.set(planetId, list);
+  }
+
+  /** Orientation that turns a planet so a surface direction faces the camera, north up and no roll. */
+  private facing(id: string, dirObj: THREE.Vector3): THREE.Quaternion {
+    const body = this.bodies[id], g = this.groups[id];
+    body.updateMatrix();
+    const local = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(body.matrix));
+    const a = dirObj.clone().applyQuaternion(local).normalize(), n = new THREE.Vector3(0, 1, 0).applyQuaternion(local);
+    const F = this.camera.position.clone().sub(g.position).normalize();
+    const U0 = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
+    const basis = (f: THREE.Vector3, up: THREE.Vector3) => {
+      const r = new THREE.Vector3().crossVectors(up, f);
+      if (r.lengthSq() < 1e-6) r.set(1, 0, 0);
+      r.normalize();
+      const u = new THREE.Vector3().crossVectors(f, r).normalize();
+      return new THREE.Matrix4().makeBasis(r, u, f);
+    };
+    const src = basis(a, n), dst = basis(F, U0);
+    return new THREE.Quaternion().setFromRotationMatrix(dst.multiply(src.transpose()));
+  }
+
+  /** Lights a course's pin and turns its planet so the pin faces the camera. */
+  focusCourse(planetId: string, courseId: string) {
+    this.selected.set(planetId, courseId);
+    const pin = this.pins.get(planetId)?.find((p) => p.course === courseId);
+    if (pin) { this.freeOf(planetId); this.pinTarget.set(planetId, pin.dir.clone()); }
+  }
+  /** Angle in degrees between the selected pin and the direction to the camera. */
+  pinError(planetId: string): number {
+    const id = this.selected.get(planetId), pin = this.pins.get(planetId)?.find((p) => p.course === id);
+    if (!pin) return 180;
+    const w = pin.group.getWorldPosition(new THREE.Vector3()).sub(this.groups[planetId].position).normalize();
+    return THREE.MathUtils.radToDeg(w.angleTo(this.camera.position.clone().sub(this.groups[planetId].position).normalize()));
+  }
+
+  show(view: string) { if (view !== this.view) this.pinTarget.clear(); if (this.view === 'golfer' && view !== 'golfer') this.snap = true; this.view = view; }
   private ray = new THREE.Raycaster();
   /** The planet under a point in normalised device coordinates, if any. */
   pick(x: number, y: number): string | null {
@@ -471,6 +572,20 @@ export class StarMap {
       s.o.rotation.y += dt * s.s * k;
     }
     this.stepFree(dt);
+    for (const [id, list] of this.pins) {
+      const sel = this.selected.get(id), vis = this.view === id;
+      for (const p of list) {
+        p.k += ((vis ? (p.course === sel ? 1 : 0.35) : 0) - p.k) * (1 - Math.exp(-dt * 6));
+        p.group.visible = p.k > 0.02;
+        const on = p.course === sel ? 1 : 0, pulse = 1 + on * 0.25 * Math.sin(time * 3);
+        p.group.scale.setScalar((0.75 + 0.6 * on) * Math.max(0.3, p.k));
+        p.ring.scale.setScalar(pulse);
+        (p.ring.material as THREE.MeshBasicMaterial).opacity = p.k * (0.5 + 0.5 * on);
+        (p.core.material as THREE.MeshBasicMaterial).opacity = p.k;
+        (p.stem.material as THREE.MeshBasicMaterial).opacity = p.k * 0.8;
+        (p.ring.material as THREE.MeshBasicMaterial).color.set(on ? '#6bf0a8' : '#9fb4c2');
+      }
+    }
     for (const g of Object.values(this.groups)) g.updateMatrixWorld();
     for (const r of this.rots) r.u.value.setFromMatrix4(r.mesh.matrixWorld);
     if (this.moon) { const a = this.moonA - time * 0.01, R = this.radius.undertow * 1.9; this.moon.position.set(Math.cos(a) * R, Math.sin(a) * R * 0.22, Math.sin(a) * R); }
@@ -508,6 +623,7 @@ export class StarMap {
     const sway = new THREE.Vector3().copy(this.camDir).applyAxisAngle(new THREE.Vector3(0, 1, 0), Math.sin(time * 0.045) * 0.07);
     cam.position.copy(c.c).addScaledVector(sway, c.d);
     cam.lookAt(c.c);
+    this.skyRoot.position.copy(cam.position);
     const W = 1000 * cam.aspect, Hh = 1000;
     cam.setViewOffset(W, Hh, -c.x * W / 2, c.y * Hh / 2, W, Hh);
     cam.updateMatrixWorld();

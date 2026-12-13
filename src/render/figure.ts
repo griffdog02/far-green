@@ -70,7 +70,7 @@ export interface FigureStyle { head: HeadShape; suit: string; accent: string; co
 
 /** Silhouette kit per helmet: what makes each golfer recognisable from behind, where the camera usually sees them. */
 type Kit = 'courier' | 'heavy' | 'cloak' | 'mono' | 'host';
-const KIT: Partial<Record<HeadShape, Kit>> = { visor: 'courier', slit: 'heavy', orb: 'cloak', mono: 'mono' };
+const KIT: Partial<Record<HeadShape, Kit>> = { visor: 'courier', slit: 'heavy', orb: 'cloak', mono: 'mono', crown: 'heavy', petal: 'cloak', antenna: 'courier', halo: 'mono', fin: 'courier' };
 
 /**
  * A person in the third-person sense only. Local frame: feet at the origin, facing +x, with the target line towards -z.
@@ -282,6 +282,45 @@ export class Figure {
           add(new THREE.CylinderGeometry(0.03, 0.022, h, 6, 1, true), pipe, Math.cos(a) * r, h / 2 - 0.12, Math.sin(a) * r);
           add(new THREE.CircleGeometry(0.027, 6).rotateX(-Math.PI / 2), light, Math.cos(a) * r, h - 0.15, Math.sin(a) * r);
         }
+        break;
+      }
+      case 'crown': {
+        // Seam walker: a squat obsidian helm ringed by five ember spikes, with a lit brow slit.
+        add(loft([{ z: -0.15, w: 0.22, h: 0.22, n: 4 }, { z: -0.08, w: 0.3, h: 0.28, n: 4 }, { z: 0.09, w: 0.28, h: 0.27, n: 4 }, { z: 0.14, w: 0.2, h: 0.2, n: 4 }], 6).rotateX(-Math.PI / 2), dark);
+        for (let i = 0; i < 5; i++) { const a = (i / 5) * Math.PI * 2; const k = add(new THREE.ConeGeometry(0.025, 0.12, 4), light, Math.cos(a) * 0.1, 0.19, Math.sin(a) * 0.1); k.rotation.z = -Math.cos(a) * 0.3; k.rotation.x = Math.sin(a) * 0.3; }
+        add(new THREE.BoxGeometry(0.008, 0.016, 0.2), light, 0.145, 0.04);
+        add(cbox(0.06, 0.05, 0.2, 4), glass, 0.12, 0.03);
+        break;
+      }
+      case 'petal': {
+        // Canopy grafter: a faceted dome with four petal plates folded back over the crown.
+        add(new THREE.IcosahedronGeometry(0.14, 1), suit);
+        for (let i = 0; i < 4; i++) { const a = (i / 4) * Math.PI * 2 + 0.4; const p = add(new THREE.ConeGeometry(0.08, 0.2, 3).rotateX(Math.PI / 2), trim, Math.cos(a) * 0.06 - 0.03, 0.12, Math.sin(a) * 0.08); p.rotation.y = -a; p.rotation.z = 0.9; }
+        add(new THREE.TorusGeometry(0.07, 0.008, 4, 24, 2.2).rotateY(Math.PI / 2), light, 0.13, 0.02);
+        break;
+      }
+      case 'antenna': {
+        // Relay rigger: a narrow wedge helm with twin swept antennae and a lit chin bar.
+        add(shell(0.24, 0.22, 4, 6), suit);
+        add(cbox(0.05, 0.08, 0.2, 4), glass, 0.11, 0.03);
+        for (const z of [-0.07, 0.07]) { const a = add(new THREE.CylinderGeometry(0.006, 0.006, 0.36, 5), metal, -0.06, 0.28, z); a.rotation.z = 0.5; add(new THREE.OctahedronGeometry(0.018, 0), light, -0.15, 0.43, z); }
+        add(new THREE.BoxGeometry(0.008, 0.01, 0.16), light, 0.135, -0.03);
+        break;
+      }
+      case 'halo': {
+        // Monolith keeper: a smooth pale capsule under a floating double ring.
+        add(shell(0.23, 0.24, 2.4, 12), suit);
+        add(new THREE.BoxGeometry(0.006, 0.012, 0.15), light, 0.118, 0.03);
+        for (const [r, y] of [[0.17, 0.25], [0.12, 0.29]]) add(new THREE.TorusGeometry(r, 0.006, 4, 48).rotateX(Math.PI / 2), light, -0.01, y);
+        break;
+      }
+      case 'fin': {
+        // Spire courier: a streamlined helm with a tall swept dorsal fin and wide goggles.
+        add(shell(0.25, 0.22, 3, 8), suit);
+        add(cbox(0.05, 0.07, 0.24, 4), glass, 0.11, 0.035);
+        add(new THREE.BoxGeometry(0.006, 0.016, 0.22), light, 0.138, 0.04);
+        const fin = new THREE.Shape([new THREE.Vector2(0.06, 0), new THREE.Vector2(-0.16, 0), new THREE.Vector2(-0.2, 0.2)]);
+        add(new THREE.ExtrudeGeometry(fin, { depth: 0.014, bevelEnabled: false }).translate(0, 0, -0.007), trim, 0, 0.14);
         break;
       }
       case 'plumb': {

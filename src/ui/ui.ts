@@ -16,6 +16,13 @@ import { leaderboard } from '../net/leaderboard';
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const clockText = (ms: number) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m ${String(s % 60).padStart(2, '0')}s`; };
 const hms = (ms: number) => { const s = Math.floor(ms / 1000); return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map((n) => String(n).padStart(2, '0')).join(':'); };
+/** Average of every finished daily against its par: E, minus 0.5, +1.3, or a dash before the first one. */
+const dailyAvg = () => {
+  const done = Object.values(save.daily).filter((r) => r.status === 'done' && r.strokes !== undefined && r.par !== undefined);
+  if (!done.length) return '—';
+  const avg = done.reduce((a, r) => a + (r.strokes! - r.par!), 0) / done.length, x = Math.round(avg * 10) / 10;
+  return x === 0 ? 'E' : x > 0 ? `+${x.toFixed(1)}` : `−${(-x).toFixed(1)}`;
+};
 const doneDays = () => Object.entries(save.daily).filter(([, r]) => r.status === 'done').map(([k]) => k);
 const streakNow = () => streakFrom(doneDays(), dateKey());
 const gravity = (g: number) => `${(g / 9.81).toFixed(2)} g`;
@@ -196,7 +203,7 @@ export class UI {
     const p = ch.planet, num = String(ch.dayNumber).padStart(3, '0');
     this.show(`
       ${topBar(`<span class="chip mono" title="Time until the next daily hole"><i class="pulse"></i>NEXT <b data-countdown="clock"></b> UTC</span>
-        <span class="chip mono" title="Days in a row">STREAK <b>${streak}</b></span>`)}
+        <span class="chip mono" title="Days in a row">STREAK <b>${streak}</b></span><span class="chip mono" title="Average daily score against par">DAILY AVG <b>${dailyAvg()}</b></span>`)}
       <section class="fg-daily" aria-label="Today's daily hole">
         <p class="tele mono"><span class="hot">DAILY #${num}</span><span>${date}</span><span>${gravity(p.gravity).replace(' ', '').toUpperCase()}</span><span>${esc(ch.course.twist.toUpperCase())}</span></p>
         <h1 class="fg-hole">${esc(ch.hole.name)}</h1>

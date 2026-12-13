@@ -9,8 +9,33 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Far Green</title>
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <style>
+    /* Boot screen. Inline so it paints before any stylesheet or script arrives and hides the unstyled page. */
+    html, body { background: #05070b; }
+    #ui, #view { opacity: 0; transition: opacity .45s ease; }
+    html[data-ready] #ui, html[data-ready] #view { opacity: 1; }
+    #boot { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: #05070b; transition: opacity .55s ease, visibility .55s; }
+    html[data-ready] #boot { opacity: 0; visibility: hidden; pointer-events: none; }
+    #boot .core { display: grid; justify-items: center; gap: 18px; }
+    #boot svg { width: 72px; height: 72px; fill: none; stroke-width: 1.2; overflow: visible; }
+    #boot .ring { stroke: rgba(191, 230, 255, .45); }
+    #boot .arc { stroke: #6bf0a8; transform-origin: 50% 50%; animation: bootspin 1.6s linear infinite; }
+    #boot .body { fill: rgba(238, 240, 234, .9); stroke: none; }
+    #boot .orbit { stroke: rgba(238, 240, 234, .7); }
+    #boot p { margin: 0; color: #eef0ea; font: 600 12px/1 ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace; letter-spacing: .42em; text-indent: .42em; }
+    #boot .tick { width: 120px; height: 1px; background: rgba(238, 240, 234, .14); overflow: hidden; }
+    #boot .tick i { display: block; width: 40%; height: 100%; background: #6bf0a8; animation: bootscan 1.4s ease-in-out infinite; }
+    @keyframes bootspin { to { transform: rotate(360deg); } }
+    @keyframes bootscan { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
+    @media (prefers-reduced-motion: reduce) { #boot .arc, #boot .tick i { animation: none; } }
+  </style>
+  <noscript><style>#boot { display: none; } #ui, #view { opacity: 1; }</style></noscript>
 </head>
 <body>
+  <div id="boot" aria-hidden="true"><div class="core">
+    <svg viewBox="0 0 64 64"><circle class="ring" cx="32" cy="32" r="30" stroke-dasharray="1 4"/><circle class="arc" cx="32" cy="32" r="26" stroke-dasharray="40 124"/><circle class="body" cx="32" cy="32" r="6"/><ellipse class="orbit" cx="32" cy="32" rx="19" ry="6.5" transform="rotate(-24 32 32)"/></svg>
+    <p>FAR GREEN</p><div class="tick"><i></i></div>
+  </div></div>
   <canvas id="view" aria-label="Game view"></canvas>
   <div id="ui">
     <div id="hud" data-mode="none">

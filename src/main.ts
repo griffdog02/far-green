@@ -12,6 +12,7 @@ try {
   console.error(e);
   const s = document.querySelector<HTMLElement>('#screen')!;
   s.hidden = false;
+  document.documentElement.dataset.ready = '1';
   s.innerHTML = '<div class="title"><h1>FAR<br>GREEN</h1><p>This browser could not start WebGL 2. Turn on hardware acceleration, or try a current version of Chrome, Edge or Firefox.</p></div>';
 }
 
@@ -25,5 +26,7 @@ if (game) {
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
+  // The boot screen covers the page until the first frame has actually been drawn.
+  requestAnimationFrame(() => requestAnimationFrame(() => { document.documentElement.dataset.ready = '1'; }));
   if (import.meta.env.DEV) (window as unknown as { fg: Game }).fg = g;
 }

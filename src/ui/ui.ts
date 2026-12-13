@@ -15,12 +15,26 @@ import { leaderboard } from '../net/leaderboard';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const clockText = (ms: number) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m ${String(s % 60).padStart(2, '0')}s`; };
+const hms = (ms: number) => { const s = Math.floor(ms / 1000); return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map((n) => String(n).padStart(2, '0')).join(':'); };
 const doneDays = () => Object.entries(save.daily).filter(([, r]) => r.status === 'done').map(([k]) => k);
 const streakNow = () => streakFrom(doneDays(), dateKey());
 const gravity = (g: number) => `${(g / 9.81).toFixed(2)} g`;
 
 /** Shown on the title screen, so it is easy to tell which build is live. Keep in step with package.json. */
 const VERSION = '0.4.0';
+const ARROW = '<svg class="arw" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4"/></svg>';
+const ICON = {
+  planets: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><ellipse cx="12" cy="12" rx="10" ry="3.6" transform="rotate(-20 12 12)"/></svg>',
+  help: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.2 9.3a2.9 2.9 0 1 1 4 2.7c-.8.4-1.2 1-1.2 1.9v.6M12 17.6v.2"/><rect x="3" y="3" width="18" height="18" rx="1"/></svg>',
+  settings: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>',
+  account: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.7"/><path d="M4.5 20c1.2-3.6 4-5.3 7.5-5.3s6.3 1.7 7.5 5.3"/></svg>',
+};
+/** Shared orbit top bar: wordmark (or a back control), optional chips, icon triggers. */
+const topBar = (chips: string, lead = '') => `<header class="fg-top">
+  ${lead || '<span class="fg-mark" aria-label="Far Green"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="5.2"/><ellipse cx="16" cy="16" rx="14" ry="5" transform="rotate(-24 16 16)"/><path d="M27.5 6.5v3M26 8h3"/></svg><span>FAR GREEN</span></span>'}
+  <div class="fg-chips">${chips}</div>
+  <nav class="fg-icons"><button class="ico" data-do="planets" aria-label="Planets" title="Planets">${ICON.planets}</button><button class="ico" data-do="controls" aria-label="Controls" title="Controls">${ICON.help}</button><button class="ico" data-do="settings" aria-label="Settings" title="Settings">${ICON.settings}</button><button class="ico" data-do="account" aria-label="Account" title="Account">${ICON.account}</button></nav>
+</header>`;
 const $ = <T extends HTMLElement>(s: string) => document.querySelector(s) as T;
 const total = (a: number[]) => a.reduce((x, y) => x + y, 0);
 const coursePar = (c: CourseDef) => total(c.holes.map((h) => h.par));
@@ -163,7 +177,7 @@ export class UI {
     s.querySelector<HTMLElement>('.main')?.focus({ preventScroll: true });
     clearInterval(this.countdown);
     if (s.querySelector('[data-countdown]')) {
-      const tick = () => s.querySelectorAll<HTMLElement>('[data-countdown]').forEach((e) => { e.textContent = clockText(msUntilNextDaily()); });
+      const tick = () => s.querySelectorAll<HTMLElement>('[data-countdown]').forEach((e) => { e.textContent = e.dataset.countdown === 'clock' ? hms(msUntilNextDaily()) : clockText(msUntilNextDaily()); });
       tick();
       this.countdown = window.setInterval(tick, 1000);
     }
@@ -174,70 +188,72 @@ export class UI {
   pickPlanet(id: string) { if (id !== this.pick.planet) { this.act.sound(); this.planets(id); } }
   clear() { this.show('', ''); }
 
-  /** The landing screen: today's hole first, everything else second. */
+  /** The landing screen: today's planet is the hero, the daily hole rides along the bottom as a telemetry strip. */
   title() {
     const k = dateKey(), ch = dailyChallenge(k), rec = save.daily[k], streak = streakNow();
-    const date = new Date(k + 'T12:00:00Z').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const date = new Date(k + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).replace(',', '').toUpperCase();
     const done = rec?.status === 'done', playing = rec?.status === 'playing' && rec.log.length > 0;
+    const p = ch.planet, num = String(ch.dayNumber).padStart(3, '0');
     this.show(`
-      <div class="daily-home">
-        <div class="brand"><h1>FAR<br>GREEN</h1><p class="tag">One hole a day, on a planet that should be empty.</p></div>
-        <section class="today" aria-label="Today's daily hole">
-          <header><span class="kicker">Daily #${ch.dayNumber}</span><span class="date">${date}</span></header>
-          <h2>${ch.planet.name}</h2>
-          <div class="badges"><span>${gravity(ch.planet.gravity)}</span><span>${ch.planet.quirk}</span></div>
-          <p class="hole"><strong>${ch.holeIndex + 1}. ${ch.hole.name}</strong><span>${ch.course.name} · Par ${ch.par}</span></p>
-          <p class="twist">${ch.course.twist}</p>
-          ${done ? `<p class="mine">Today: <strong>${scoreLine(rec.strokes!, rec.par!, rec.pickedUp)}</strong> <span class="bar">${rec.marks?.map((m) => MARK_GLYPH[m]).join('') ?? ''}</span></p>` : playing ? `<p class="mine">In progress: stroke ${rec.log.length + 1}. Your first attempt is the one that counts.</p>` : ''}
-          <div class="meta"><span>Streak <b>${streak}</b></span><span>Next hole in <b data-countdown></b></span></div>
-          <div class="ctas">
-            <button class="main go play" data-do="${done ? 'daily-result' : 'daily'}">${done ? 'Today’s result' : playing ? 'Resume daily' : 'Play daily'}</button>
-            ${done ? '<button data-do="practice">Practice</button>' : ''}
-          </div>
-        </section>
-        <nav class="more">
-          <button data-do="planets">Planets</button><button data-do="account">Account</button>
-          <button data-do="controls">Controls</button><button data-do="settings">Settings</button>
-        </nav>
-      </div>
-      <span class="version">Version ${VERSION}</span>`, 'title-screen daily-screen');
+      ${topBar(`<span class="chip mono" title="Time until the next daily hole"><i class="pulse"></i>NEXT <b data-countdown="clock"></b> UTC</span>
+        <span class="chip mono" title="Days in a row">STREAK <b>${streak}</b></span>`)}
+      <section class="fg-daily" aria-label="Today's daily hole">
+        <p class="tele mono"><span class="hot">DAILY #${num}</span><span>${date}</span><span>${gravity(p.gravity).replace(' ', '').toUpperCase()}</span><span>${esc(ch.course.twist.toUpperCase())}</span></p>
+        <h1 class="fg-hole">${esc(ch.hole.name)}</h1>
+        <p class="fg-where"><span>${p.name}</span><i>/</i><span>${ch.course.name}</span><i>/</i><span>Hole ${ch.holeIndex + 1}</span><b class="par mono">PAR ${ch.par}</b></p>
+        <p class="fg-note">${esc(p.tagline)}.</p>
+        ${done ? `<p class="fg-mine mono">TODAY <b>${scoreLine(rec.strokes!, rec.par!, rec.pickedUp)}</b> <span class="bar">${rec.marks?.map((m) => MARK_GLYPH[m]).join('') ?? ''}</span></p>` : playing ? `<p class="fg-mine mono">IN PROGRESS · STROKE ${rec.log.length + 1} · FIRST ATTEMPT COUNTS</p>` : ''}
+        <div class="fg-ctas">
+          <button class="main go fg-play" data-do="${done ? 'daily-result' : 'daily'}">${done ? 'Today’s result' : playing ? 'Resume daily' : 'Play daily'}${ARROW}</button>
+          ${done ? '<button class="fg-ghost" data-do="practice">Practice</button>' : ''}
+          <button class="fg-ghost" data-do="planets" data-v="${p.id}">Planets <span class="mono">${String(PLANETS.length).padStart(2, '0')}</span></button>
+        </div>
+      </section>
+      <aside class="fg-coords mono" aria-hidden="true"><span>FG-SYS / ${p.name.toUpperCase()}</span><span>${gravity(p.gravity).toUpperCase()} · ${p.density}× AIR · ${dist(p.driverCarry).toUpperCase()} CARRY</span><span>BUILD ${VERSION}</span></aside>`, 'title-screen daily-screen orbit-screen');
   }
 
+  /** Orbital chart: the planet framed in the live starmap, telemetry and courses beside it, a rail to switch bodies. */
   planets(id: string) {
     this.pick.planet = id;
     this.act.planet(id);
-    const p = planet(id);
-    const g = (p.gravity / 9.81).toFixed(2), other = PLANETS.find((q) => q.id !== id)!;
+    const p = planet(id), ix = PLANETS.findIndex((q) => q.id === id), owned = ownsPlanet(id);
+    const quirks = p.quirk.split('·').map((q) => q.trim()).filter(Boolean);
+    const courses = COURSES.filter((c) => c.planet === id);
+    const row = (c: CourseDef, i: number) => {
+      const b = save.best[c.id], locked = !canPlayCourse(c.id);
+      return `<li class="${locked ? 'locked' : ''}"><button data-do="course" data-v="${c.id}">
+        <span class="idx mono">${String(i + 1).padStart(2, '0')}</span>
+        <span class="nm"><strong>${c.name}</strong><em>${c.twist}</em></span>
+        <span class="cta mono">${locked ? '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9v7h-9z"/></svg>LOCKED' : 'PLAY' + ARROW}</span>
+        <span class="stats mono">${c.holes.length} HOLES · PAR ${coursePar(c)} · ${c.host.name.toUpperCase()} ${hostScore(c)} · BEST ${b ? b.score : '—'}</span>
+        <span class="detail">${c.twistDetail}</span>
+      </button></li>`;
+    };
+    const boss = save.boss[id]?.open ? (() => {
+      const b = bossFor(id), s = save.boss[id];
+      return `<li class="boss"><button data-do="boss-pick" data-v="${id}"><span class="idx mono">B</span>
+        <span class="nm"><strong>${b.name}</strong><em>Boss battle</em></span><span class="cta mono">FACE${ARROW}</span>
+        <span class="stats mono">1 HOLE · PAR ${b.hole.par} · BEST ${s.score ?? '—'}</span><span class="detail">${b.title}. Break three ${b.core[1]} to unseal the green.</span></button></li>`;
+    })() : '';
     this.show(`
-      <div class="side">
-        <button class="back" data-do="title">Back</button>
-        <h2>${p.name}</h2>
-        <p class="lead">${p.tagline}</p>
-        <p>${p.blurb}</p>
-        <dl class="facts">
-          <div><dt>Gravity</dt><dd>${g} g</dd></div>
-          <div><dt>Air density</dt><dd>${p.density}× Earth</dd></div>
-          <div><dt>Driver carry</dt><dd>${dist(p.driverCarry)}</dd></div>
+      ${topBar('', `<button class="fg-back mono" data-do="title"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>DAILY</button>`)}
+      <nav class="fg-rail" aria-label="Planets">${PLANETS.map((q, i) => `<button data-do="planets" data-v="${q.id}" aria-pressed="${q.id === id}"><i></i><span class="mono">${String(i + 1).padStart(2, '0')}</span><strong>${q.name}</strong><span class="g mono">${gravity(q.gravity).replace(' ', '').toUpperCase()}</span>${ownsPlanet(q.id) ? '' : '<svg class="lk" viewBox="0 0 16 16" aria-label="Locked"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9v7h-9z"/></svg>'}</button>`).join('')}</nav>
+      <section class="fg-chart" aria-label="${p.name}">
+        <p class="tele mono"><span class="hot">BODY ${String(ix + 1).padStart(2, '0')} / ${String(PLANETS.length).padStart(2, '0')}</span><span class="pill ${owned ? 'own' : 'lock'}">${owned ? (ownsFullPass() ? 'FULL PASS' : 'UNLOCKED') : 'LOCKED'}</span></p>
+        <h1 class="fg-name">${p.name}</h1>
+        <p class="fg-lead">${p.tagline}.</p>
+        <dl class="fg-tele mono">
+          <div><dt>GRAVITY</dt><dd>${gravity(p.gravity)}</dd></div>
+          <div><dt>AIR</dt><dd>${p.density}×</dd></div>
+          <div><dt>DRIVER</dt><dd>${dist(p.driverCarry)}</dd></div>
+          <div><dt>LIQUID</dt><dd>${p.liquidName}</dd></div>
         </dl>
-        <p class="own ${ownsPlanet(id) ? 'yes' : ''}">${ownsPlanet(id) ? `Unlocked${ownsFullPass() ? ' with the Full Game Pass' : ''}. Every course, any time.` : `Locked. Today’s daily hole is free; unlock ${p.name} to play all of its courses.`}</p>
-        <ul class="courses">${COURSES.filter((c) => c.planet === id).map((c, i) => {
-          const b = save.best[c.id], locked = !canPlayCourse(c.id);
-          return `<li class="${locked ? 'locked' : ''}"><button class="${i ? '' : 'main'}" data-do="course" data-v="${c.id}">
-            <strong>${c.name}</strong><span class="twist">${c.twist}</span>
-            <span class="detail">${c.twistDetail}</span>
-            <span class="meta">${locked ? `<b class="lock">Locked</b> · ` : ''}3 holes, par ${coursePar(c)}. ${c.host.name} holds ${hostScore(c)}.${b ? ` Your best is ${b.score}${b.beat ? ', host beaten' : ''}.` : ''}</span>
-          </button></li>`;
-        }).join('')}${save.boss[id]?.open ? (() => {
-          const b = bossFor(id), s = save.boss[id];
-          return `<li class="boss"><button data-do="boss-pick" data-v="${id}">
-            <strong>${b.name}</strong><span class="twist">Boss battle</span>
-            <span class="detail">${b.title}. Break three ${b.core[1]} to unseal the green.</span>
-            <span class="meta">1 hole, par ${b.hole.par}.${s.score ? ` Your best is ${s.score}.` : ' Not yet beaten.'}</span>
-          </button></li>`;
-        })() : ''}</ul>
-        ${ownsPlanet(id) ? '' : `<button class="go unlock" data-do="offer" data-v="${id}">Unlock ${p.name} · ${PRICES.planet}</button>`}
-      </div>
-      <button class="travel" data-do="planets" data-v="${other.id}">Set course for ${other.name}</button>`, 'planet-screen');
+        <ul class="fg-quirks mono">${quirks.map((q) => `<li>${q.toUpperCase()}</li>`).join('')}</ul>
+        <p class="fg-blurb">${p.blurb}</p>
+        <h2 class="sec mono"><span>COURSES</span><span>${String(courses.length).padStart(2, '0')}</span></h2>
+        <ol class="fg-courses">${courses.map(row).join('')}${boss}</ol>
+        ${owned ? '' : `<div class="fg-unlock"><div><span class="mono">TODAY’S HOLE IS FREE</span><strong>Unlock all of ${p.name}</strong><em>Every course and the boss. Any device, progress saved.</em></div><button class="go" data-do="offer" data-v="${id}">${PRICES.planet}</button></div>`}
+      </section>`, 'planet-screen orbit-screen');
   }
 
   golfers() {

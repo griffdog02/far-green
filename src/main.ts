@@ -1,5 +1,7 @@
 import '@fontsource-variable/instrument-sans/standard.css';
+import '@fontsource-variable/jetbrains-mono';
 import './ui/style.css';
+import './ui/orbit.css';
 import { Game } from './game';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;

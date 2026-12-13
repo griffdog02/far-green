@@ -1,76 +1,183 @@
 import * as THREE from 'three';
 import { GOLFERS } from '../data/golfers';
-import { NOISE_GLSL, U } from './atmo';
+import { dailyChallenge, dateKey } from '../sim/daily';
+import { U } from './atmo';
 import { Figure } from './figure';
-import { Ship } from './ship';
 
-const planetShader = (kind: number, a: string, b: string, c: string, rim: string) => new THREE.ShaderMaterial({
-  uniforms: { uTime: U.uTime, uA: { value: new THREE.Color(a) }, uB: { value: new THREE.Color(b) }, uC: { value: new THREE.Color(c) }, uRim: { value: new THREE.Color(rim) }, uSun: { value: new THREE.Vector3(0.75, 0.32, 0.55).normalize() } },
-  vertexShader: 'varying vec3 vP,vN,vV; void main(){ vP=position; vN=normalize(mat3(modelMatrix)*normal); vec4 w=modelMatrix*vec4(position,1.); vV=normalize(cameraPosition-w.xyz); gl_Position=projectionMatrix*viewMatrix*w; }',
-  fragmentShader: /* glsl */ `
-    varying vec3 vP,vN,vV; uniform float uTime; uniform vec3 uA,uB,uC,uRim,uSun; ${NOISE_GLSL}
-    float tri(vec3 p,vec3 n){ vec3 w=abs(n); w/=w.x+w.y+w.z; return vfbm(p.yz)*w.x+vfbm(p.xz+5.)*w.y+vfbm(p.xy+11.)*w.z; }
-    void main(){
-      vec3 n=normalize(vP); float l=dot(vN,uSun); float day=smoothstep(-.12,.5,l);
-      float f=clamp(1.-dot(normalize(vN),normalize(vV)),0.,1.); vec3 col; float spec=0.;
-      ${kind === 0 ? `
-        float w=tri(n*3.,n); float r=1.-abs(tri(n*5.+w*2.,n)*2.-1.); float lake=smoothstep(.43,.4,tri(n*2.3+9.,n));
-        col=mix(uB,uA,pow(max(r,0.),3.)); col=mix(col,uC,lake); spec=lake*pow(max(dot(reflect(-vV,vN),uSun),0.),60.)*2.5;
-        col=col*day*1.5+uA*.012;` : `
-        float w=tri(n*2.+uTime*.006,n); float cl=tri(n*4.+w*3.-uTime*.01,n); float land=smoothstep(.5,.56,tri(n*3.4+4.,n));
-        col=mix(uC,uB,land); col=mix(col,uA,smoothstep(.42,.72,cl)*.85); spec=(1.-land)*pow(max(dot(reflect(-vV,vN),uSun),0.),24.)*.5*(1.-smoothstep(.4,.6,cl));
-        vec2 g=n.xy*90.+n.z*40.; float city=step(.93,hash12(floor(g)))*smoothstep(.35,.1,length(fract(g)-.5))*land*(1.-day);
-        col=col*day*1.35+vec3(1.,.55,.2)*city*1.1+uA*.01;`}
-      col+=uRim*pow(f,3.2)*(.12+1.2*smoothstep(-.25,.5,l))+spec*vec3(1.,.95,.85);
-      gl_FragColor=vec4(col,1.);
-    }`,
-});
+/** World-space sun shared by every body in orbit view. */
+const SUN = new THREE.Vector3(0.82, 0.34, 0.46).normalize();
+
+const NOISE3 = /* glsl */ `
+float h13(vec3 p){ p=fract(p*.1031); p+=dot(p,p.zyx+31.32); return fract((p.x+p.y)*p.z); }
+float n3(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(mix(h13(i),h13(i+vec3(1,0,0)),f.x),mix(h13(i+vec3(0,1,0)),h13(i+vec3(1,1,0)),f.x),f.y),
+             mix(mix(h13(i+vec3(0,0,1)),h13(i+vec3(1,0,1)),f.x),mix(h13(i+vec3(0,1,1)),h13(i+vec3(1,1,1)),f.x),f.y),f.z); }
+float fbm(vec3 p){ float s=0.,a=.5; for(int i=0;i<6;i++){ s+=a*n3(p); p=p*2.03+vec3(1.7,9.2,3.1); a*=.5; } return s; }
+float fbm3(vec3 p){ float s=0.,a=.5; for(int i=0;i<3;i++){ s+=a*n3(p); p=p*2.03+vec3(1.7,9.2,3.1); a*=.5; } return s/.875; }
+float ridge(vec3 p){ float s=0.,a=.5,w=1.; for(int i=0;i<5;i++){ float n=1.-abs(n3(p)*2.-1.); n*=n; s+=a*n*w; w=clamp(n*1.6,0.,1.); p=p*2.11+vec3(4.1,1.3,7.7); a*=.5; } return s; }
+vec2 vor(vec3 p){ vec3 i=floor(p), f=fract(p); float d1=8., d2=8.;
+  for(int z=-1;z<=1;z++) for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){ vec3 g=vec3(float(x),float(y),float(z)); vec3 o=vec3(h13(i+g),h13(i+g+17.3),h13(i+g+41.7)); vec3 r=g+o-f; float d=dot(r,r); if(d<d1){ d2=d1; d1=d; } else if(d<d2) d2=d; }
+  return vec2(sqrt(d1), sqrt(d2)-sqrt(d1)); }
+`;
+
+const VERT = 'varying vec3 vObj,vW; void main(){ vObj=position; vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }';
+
+interface BodyLook {
+  id: string; radius: number; atmo: string; atmo2: string; shell: number; haze: number;
+  surface: string; ring?: { tilt: THREE.Euler; inner: number; outer: number }; clouds?: boolean; moon?: boolean;
+}
+
+const COMMON = /* glsl */ `
+uniform float uTime, uRad, uRingIn, uRingOut; uniform vec3 uSun, uCenter, uAtm, uAtm2, uRingN; uniform mat3 uRot;
+varying vec3 vObj, vW;
+float ringD(float r){ if(r<uRingIn||r>uRingOut) return 0.; float t=(r-uRingIn)/(uRingOut-uRingIn);
+  float b=.72+.28*sin(t*48.+sin(t*9.)*2.); float g=smoothstep(.0,.04,abs(t-.62)); return b*g*smoothstep(0.,.08,t)*smoothstep(1.,.8,t)*(.55+.45*h13(vec3(floor(t*90.),1.,1.))); }
+float ringShadow(vec3 p){ if(uRingOut<=0.) return 0.; float dn=dot(uSun,uRingN); if(abs(dn)<1e-3) return 0.; float t=dot(uCenter-p,uRingN)/dn; if(t<=0.) return 0.; return ringD(length(p+uSun*t-uCenter)/uRad); }
+`;
+
+const VITRINE = /* glsl */ `
+float H(vec3 p){ return fbm(p*2.4)*.55+ridge(p*3.3+2.)*.55; }
+void main(){
+  vec3 n=normalize(vObj); vec3 t1=normalize(cross(n,vec3(.01,1.,.02))), t2=cross(n,t1);
+  float e=.0035, h0=H(n), h1=H(normalize(n+t1*e)), h2=H(normalize(n+t2*e));
+  float f0=fbm3(n*2.9+7.); float basin=smoothstep(.335,.315,f0);
+  vec3 nb=normalize(n-(1.-basin)*1.1*((h1-h0)*t1+(h2-h0)*t2)/e*.06);
+  vec2 v=vor(n*5.2), v2=vor(n*15.+3.);
+  float crack=1.-smoothstep(0.,.03,v.y), crack2=1.-smoothstep(0.,.022,v2.y);
+  vec3 N=normalize(uRot*nb), Ns=normalize(uRot*n), V=normalize(cameraPosition-vW), L=uSun;
+  float ls=dot(Ns,L), day=smoothstep(-.02,.14,ls);
+  vec3 alab=mix(vec3(.50,.49,.47),vec3(.95,.93,.89),smoothstep(.25,.85,h0));
+  alab=mix(alab,vec3(.80,.84,.88),smoothstep(.55,.9,ridge(n*7.))*.6);
+  vec3 col=mix(alab,vec3(.02,.024,.03),max(crack*.8,crack2*.4)*(1.-basin));
+  float rim=smoothstep(.315,.335,f0)*smoothstep(.38,.34,f0);
+  col=mix(col,vec3(1.,.99,.97),rim*.7);
+  float dif=max(dot(N,L),0.)*day;
+  vec3 lit=col*dif*1.2;
+  vec3 R=reflect(-V,N); float rl=max(dot(R,L),0.);
+  float fr=pow(1.-max(dot(Ns,V),0.),4.);
+  vec3 glass=vec3(.004,.006,.009)+mix(vec3(.006,.008,.012),uAtm*.12,smoothstep(.2,.9,dot(R,vec3(0.,1.,0.))))*day+uAtm*fr*.5*day+vec3(1.,.97,.92)*(pow(rl,600.)*40.+pow(rl,40.)*.5)*day;
+  glass+=vec3(.6,.8,.9)*crack2*.04*day;
+  lit=mix(lit,glass,basin);
+  lit+=vec3(1.,.98,.95)*pow(rl,160.)*1.2*crack*day*(1.-basin);
+  lit*=1.-.65*ringShadow(vW);
+  lit+=uAtm2*exp(-pow(ls/.07,2.))*.05;
+  lit+=col*.006;
+  float limb=pow(1.-max(dot(Ns,V),0.),2.6);
+  lit=mix(lit,uAtm*1.1,limb*smoothstep(-.25,.5,ls)*.55);
+  gl_FragColor=vec4(lit,1.);
+}`;
+
+const UNDERTOW = /* glsl */ `
+void main(){
+  vec3 n=normalize(vObj);
+  float c=fbm(n*1.9+3.); float land=smoothstep(.585,.6,c); float shelf=smoothstep(.47,.585,c)*(1.-land);
+  float cont=fbm3(n*7.);
+  float lines=pow(.5+.5*sin(c*150.+cont*7.),10.)*shelf;
+  vec3 Ns=normalize(uRot*n), V=normalize(cameraPosition-vW), L=uSun;
+  vec3 t1=normalize(cross(n,vec3(.01,1.,.02))), t2=cross(n,t1);
+  float w0=n3(n*60.+uTime*.05), w1=n3((n+t1*.004)*60.+uTime*.05), w2=n3((n+t2*.004)*60.+uTime*.05);
+  vec3 N=normalize(uRot*normalize(n-(1.-land)*((w1-w0)*t1+(w2-w0)*t2)*.35));
+  float ls=dot(Ns,L), day=smoothstep(-.03,.16,ls);
+  vec3 deep=mix(vec3(.002,.018,.026),vec3(.006,.06,.075),fbm3(n*4.+1.));
+  vec3 shal=mix(deep,vec3(.012,.13,.13),shelf*.8);
+  vec3 ground=mix(vec3(.018,.026,.03),vec3(.07,.08,.065),fbm3(n*11.));
+  vec3 col=mix(shal,ground,land);
+  vec3 lit=col*max(dot(Ns,L),0.)*day*1.7;
+  vec3 R=reflect(-V,N); float rl=max(dot(R,L),0.);
+  float fr=pow(1.-max(dot(Ns,V),0.),5.);
+  lit+=(1.-land)*day*(vec3(1.,.96,.86)*(pow(rl,300.)*16.+pow(rl,14.)*.22)+uAtm*fr*.35);
+  vec3 bio=mix(vec3(.05,1.,.72),vec3(.3,.45,1.),smoothstep(.3,.7,cont));
+  lit+=bio*lines*(.08+.9*(1.-day))*(.75+.25*sin(uTime*.6+c*40.));
+  lit+=bio*shelf*(1.-day)*.03;
+  lit+=uAtm2*exp(-pow(ls/.09,2.))*.06;
+  float limb=pow(1.-max(dot(Ns,V),0.),3.);
+  lit=mix(lit,uAtm*1.1,limb*smoothstep(-.3,.55,ls)*.5);
+  gl_FragColor=vec4(lit,1.);
+}`;
+
+const CLOUDS = /* glsl */ `
+void main(){
+  vec3 n=normalize(vObj); float a=uTime*.006; n=vec3(cos(a)*n.x-sin(a)*n.z,n.y,sin(a)*n.x+cos(a)*n.z);
+  vec3 q=n+.28*vec3(fbm3(n*2.2+uTime*.01),fbm3(n*2.2+5.),fbm3(n*2.2+9.-uTime*.01));
+  float d=fbm(vec3(q.x*3.,q.y*11.,q.z*3.));
+  float band=.5+.5*sin(n.y*13.+fbm3(n*2.)*5.);
+  float streak=fbm3(vec3(q.x*2.,q.y*30.,q.z*2.));
+  float al=smoothstep(.5,.8,d*.7+band*.25+streak*.2)*.62;
+  vec3 Ns=normalize(uRot*normalize(vObj)), V=normalize(cameraPosition-vW);
+  float ls=dot(Ns,uSun), day=smoothstep(-.05,.2,ls);
+  vec3 c=mix(vec3(.32,.46,.5),vec3(.78,.86,.88),d)*max(ls,0.)*day*1.05+uAtm2*exp(-pow(ls/.1,2.))*.12;
+  al*=1.-pow(1.-max(dot(Ns,V),0.),6.)*.6;
+  gl_FragColor=vec4(c,al*(.35+.65*day));
+}`;
+
+const ATMO = /* glsl */ `
+uniform float uShell, uHaze;
+void main(){
+  vec3 rd=normalize(vW-cameraPosition); vec3 oc=uCenter-cameraPosition; float tt=dot(oc,rd); vec3 P=cameraPosition+rd*tt;
+  float b=length(P-uCenter)/uRad; if(b<1.) discard;
+  float h=(b-1.)/(uShell-1.);
+  float dens=exp(-h*uHaze)*smoothstep(1.,.75,h);
+  float s=dot(normalize(P-uCenter),uSun);
+  float light=smoothstep(-.4,.5,s)+pow(max(dot(rd,uSun),0.),6.)*.6;
+  vec3 c=mix(uAtm2,uAtm,smoothstep(.0,.6,h)*0.+smoothstep(-.2,.6,s))*dens*light;
+  gl_FragColor=vec4(c*1.15,1.);
+}`;
+
+const RING = /* glsl */ `
+varying vec2 vR; varying vec3 vW2;
+void main(){
+  float r=length(vR); float d=ringD(r); if(d<=0.) discard;
+  vec3 o=vW2-uCenter; float b=dot(o,uSun); float c=dot(o,o)-uRad*uRad; float disc=b*b-c;
+  float sh=(disc>0. && -b-sqrt(disc)>0.)?0.:1.;
+  vec3 V=normalize(cameraPosition-vW2); float edge=1.-abs(dot(V,uRingN));
+  vec3 col=mix(vec3(.62,.7,.78),vec3(.93,.95,.97),d)*(.08+1.1*sh)*(.7+.6*edge);
+  gl_FragColor=vec4(col*d*.7,d*.26*(.6+.4*edge));
+}`;
 
 /** Orbit view used by the title, planet, course and golfer screens. */
 export class StarMap {
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(38, 1, 0.1, 2000);
-  private planets: Record<string, THREE.Object3D> = {};
-  private ship = new Ship();
+  readonly camera = new THREE.PerspectiveCamera(36, 1, 0.1, 3000);
+  private bodies: Record<string, THREE.Mesh> = {};
+  private groups: Record<string, THREE.Group> = {};
+  private radius: Record<string, number> = {};
+  private rots: { mesh: THREE.Object3D; u: { value: THREE.Matrix3 } }[] = [];
+  private spin: { o: THREE.Object3D; s: number }[] = [];
+  private reticle = new THREE.Group();
+  private reticleMats: THREE.LineBasicMaterial[] = [];
+  private tickRing = new THREE.Group();
   private figures = new Map<string, Figure>();
   private stage = new THREE.Group();
   private view = 'title';
-  private pos = new THREE.Vector3(0, 2, 60);
-  private aim = new THREE.Vector3();
-  private curAim = new THREE.Vector3(6, 0, 0);
+  private camDir = new THREE.Vector3(0.35, 0.18, 1).normalize();
+  private cur = { c: new THREE.Vector3(), d: 60, x: 0, y: 0, ret: 0 };
+  private snap = true;
+  private golferPos = new THREE.Vector3();
+  private golferAim = new THREE.Vector3();
+  private moon?: THREE.Mesh;
+  private moonA = 0;
+  private sat?: THREE.Mesh;
+  private survey?: THREE.Group;
 
   constructor() {
     this.scene.fog = new THREE.Fog('#000', 1, 2);
-    const sphere = new THREE.SphereGeometry(1, 96, 64);
-    const add = (id: string, r: number, x: number, y: number, z: number, m: THREE.Material) => {
-      const p = new THREE.Mesh(sphere, m); p.scale.setScalar(r); p.position.set(x, y, z); this.scene.add(p); this.planets[id] = p;
-    };
-    add('vitrine', 9, 14, 1, -6, planetShader(0, '#e8cfb8', '#86707f', '#0a0a14', '#f2b59a'));
-    add('undertow', 11.5, -38, -7, -62, planetShader(1, '#7f9c98', '#1d3a30', '#03090c', '#4fb7a0'));
-    const ring = new THREE.Mesh(new THREE.RingGeometry(1.35, 2.1, 160), new THREE.ShaderMaterial({
-      side: THREE.DoubleSide, transparent: true, depthWrite: false,
-      vertexShader: 'varying vec2 p; void main(){ p=position.xy; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
-      fragmentShader: `varying vec2 p; ${NOISE_GLSL} void main(){ float r=length(p); float a=vnoise(vec2(r*46.,1.))*vnoise(vec2(r*11.,7.))*1.5*smoothstep(1.35,1.45,r)*smoothstep(2.1,1.95,r); gl_FragColor=vec4(vec3(.85,.72,.66)*.55,a*.75); }`,
-    }));
-    ring.rotation.set(1.28, 0.3, 0);
-    this.planets.vitrine.add(ring);
+    // Camera looks at each body from about sixty degrees off the sun, so it reads as a lit face with a hard terminator.
+    this.camDir.copy(SUN).applyAxisAngle(new THREE.Vector3(0, 1, 0), -1.12);
+    this.camDir.y += 0.2; this.camDir.normalize();
+    const right = new THREE.Vector3().crossVectors(this.camDir.clone().negate(), new THREE.Vector3(0, 1, 0)).normalize();
+    // The moon starts on the open side of the planet, away from the chart panel.
+    this.moonA = Math.atan2(right.z, right.x) - 0.35;
+    const vit = new THREE.Vector3(14, 1, -6);
+    const und = vit.clone().addScaledVector(this.camDir, -170).addScaledVector(right, -105).add(new THREE.Vector3(0, 46, 0));
+    this.addBody({ id: 'vitrine', radius: 9, atmo: '#bfe6ff', atmo2: '#7fd6ff', shell: 1.035, haze: 3.2, surface: VITRINE, ring: { tilt: new THREE.Euler(1.2, 0.25, 0.32), inner: 1.6, outer: 2.15 } }, vit);
+    this.addBody({ id: 'undertow', radius: 11.5, atmo: '#3fe0b4', atmo2: '#4a52ff', shell: 1.055, haze: 3.6, surface: UNDERTOW, clouds: true, moon: true }, und);
+    this.buildReticle();
+    this.buildSky();
 
-    const sky = new THREE.Mesh(new THREE.SphereGeometry(900, 32, 20), new THREE.ShaderMaterial({
-      side: THREE.BackSide, depthWrite: false, uniforms: { uTime: U.uTime },
-      vertexShader: 'varying vec3 d; void main(){ d=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
-      fragmentShader: /* glsl */ `varying vec3 d; uniform float uTime; ${NOISE_GLSL}
-        void main(){ vec3 n=normalize(d); vec2 q=n.xy/(abs(n.z)+.5); float w=vfbm(q*1.7+uTime*.004); float f=vfbm(q*2.6+w*2.2);
-          vec3 c=mix(vec3(.004,.006,.012),vec3(.03,.035,.06),f*w*2.); c+=vec3(.10,.045,.035)*pow(f,3.)*1.1; c+=vec3(.01,.05,.045)*pow(w,4.)*2.;
-          vec3 a=abs(n); vec2 uv=a.y>a.x&&a.y>a.z?n.xz/a.y:a.x>a.z?n.yz/a.x+9.:n.xy/a.z+21.;
-          for(int i=0;i<2;i++){ vec2 g=uv*(90.+float(i)*110.); vec2 id=floor(g); float h=hash12(id+float(i)*31.); if(h>.93){ vec2 o=.25+.5*vec2(hash12(id+7.),hash12(id+13.)); c+=mix(vec3(1.,.85,.7),vec3(.75,.9,1.),hash12(id+3.))*smoothstep(.12,0.,length(fract(g)-o))*pow((h-.93)/.07,4.)*2.6; } }
-          gl_FragColor=vec4(c,1.); }`,
-    }));
-    this.scene.add(sky);
     const key = new THREE.DirectionalLight('#ffe9d2', 3.4), rim = new THREE.DirectionalLight('#6fd0c8', 1.6);
     key.position.set(7, 4, 6); rim.position.set(-6, 2, -5);
-    this.scene.add(key, rim, new THREE.AmbientLight('#4a5670', 0.7), this.ship.root, this.stage);
-
-    this.stage.position.set(120, 0, 120);
+    this.scene.add(key, rim, new THREE.AmbientLight('#4a5670', 0.7), this.stage);
+    this.stage.position.set(420, 0, 420);
     const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.8, 0.12, 72), new THREE.MeshStandardMaterial({ color: '#1b1d22', roughness: 0.35, metalness: 0.6, fog: false }));
     plinth.position.y = -0.06;
     this.stage.add(plinth);
@@ -82,71 +189,200 @@ export class StarMap {
       this.stage.add(f.root);
     }
     // Materials here share the course atmosphere hook; switch fog off so they stay crisp in space.
-    const off = (o: THREE.Object3D) => { if (o instanceof THREE.Mesh) (o.material as THREE.Material & { fog: boolean }).fog = false; };
-    this.ship.root.traverse(off);
-    this.stage.traverse(off);
-    this.camera.position.copy(this.pos);
+    this.stage.traverse((o) => { if (o instanceof THREE.Mesh) (o.material as THREE.Material & { fog: boolean }).fog = false; });
   }
 
-  show(view: string) { this.view = view; }
+  private uniforms(id: string, look: BodyLook, center: THREE.Vector3, rot: { value: THREE.Matrix3 }, ringN: THREE.Vector3) {
+    return {
+      uTime: U.uTime, uRad: { value: look.radius }, uSun: { value: SUN }, uCenter: { value: center }, uRot: rot,
+      uAtm: { value: new THREE.Color(look.atmo) }, uAtm2: { value: new THREE.Color(look.atmo2) },
+      uRingIn: { value: look.ring?.inner ?? 0 }, uRingOut: { value: look.ring?.outer ?? 0 }, uRingN: { value: ringN },
+      uShell: { value: look.shell }, uHaze: { value: look.haze },
+    };
+  }
+
+  private addBody(look: BodyLook, at: THREE.Vector3) {
+    const g = new THREE.Group(); g.position.copy(at); this.scene.add(g);
+    this.groups[look.id] = g; this.radius[look.id] = look.radius;
+    const ringN = new THREE.Vector3(0, 0, 1).applyEuler(look.ring?.tilt ?? new THREE.Euler()).normalize();
+    const rot = { value: new THREE.Matrix3() };
+    const u = this.uniforms(look.id, look, at, rot, ringN);
+    const surf = new THREE.Mesh(new THREE.SphereGeometry(1, 128, 96), new THREE.ShaderMaterial({ uniforms: u, vertexShader: VERT, fragmentShader: NOISE3 + COMMON + look.surface }));
+    surf.scale.setScalar(look.radius); surf.rotation.z = 0.12; g.add(surf);
+    this.bodies[look.id] = surf; this.rots.push({ mesh: surf, u: rot }); this.spin.push({ o: surf, s: 0.01 });
+    if (look.clouds) {
+      const crot = { value: new THREE.Matrix3() };
+      const cl = new THREE.Mesh(new THREE.SphereGeometry(1, 128, 96), new THREE.ShaderMaterial({ uniforms: { ...u, uRot: crot }, vertexShader: VERT, fragmentShader: NOISE3 + COMMON + CLOUDS, transparent: true, depthWrite: false }));
+      cl.scale.setScalar(look.radius * 1.012); cl.renderOrder = 1; g.add(cl);
+      this.rots.push({ mesh: cl, u: crot }); this.spin.push({ o: cl, s: 0.016 });
+    }
+    const atm = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), new THREE.ShaderMaterial({ uniforms: u, vertexShader: VERT, fragmentShader: NOISE3 + COMMON + ATMO, side: THREE.BackSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    atm.scale.setScalar(look.radius * look.shell); atm.renderOrder = 2; g.add(atm);
+    if (look.ring) {
+      const rg = new THREE.Mesh(new THREE.RingGeometry(look.ring.inner, look.ring.outer, 360, 1), new THREE.ShaderMaterial({
+        uniforms: u, side: THREE.DoubleSide, transparent: true, depthWrite: false,
+        vertexShader: 'varying vec2 vR; varying vec3 vW2; varying vec3 vObj,vW; void main(){ vR=position.xy; vObj=position; vec4 w=modelMatrix*vec4(position,1.); vW2=w.xyz; vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }',
+        fragmentShader: NOISE3 + COMMON + RING,
+      }));
+      rg.scale.setScalar(look.radius); rg.rotation.copy(look.ring.tilt); rg.renderOrder = 3; g.add(rg);
+      // A survey orbit: a thin tilted arc with a single satellite riding it.
+      const sv = new THREE.Group(); sv.rotation.set(0.42, 0.9, -0.5);
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 200; i++) { const a = -0.4 + (i / 200) * Math.PI * 1.55; pts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)).multiplyScalar(look.radius * 2.45)); }
+      const m = this.lineMat('#a9e8ff', 0.18);
+      sv.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), m));
+      this.sat = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 8), new THREE.MeshBasicMaterial({ color: '#e8fbff', fog: false }));
+      sv.add(this.sat); g.add(sv); this.survey = sv;
+    }
+    if (look.moon) {
+      this.moon = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), new THREE.ShaderMaterial({
+        uniforms: { ...u, uAtm: { value: new THREE.Color('#9aa3ad') } }, vertexShader: 'varying vec3 vObj,vW,vN; void main(){ vObj=position; vN=normalize(mat3(modelMatrix)*normal); vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }',
+        fragmentShader: NOISE3 + 'uniform vec3 uSun,uAtm; varying vec3 vObj,vW,vN; void main(){ vec3 n=normalize(vObj); float f=fbm(n*4.); vec2 v=vor(n*3.); float cr=smoothstep(.2,.32,v.x); float l=max(dot(normalize(vN),uSun),0.); vec3 c=uAtm*(.35+.65*f)*(.75+.25*cr); gl_FragColor=vec4(c*l*smoothstep(0.,.12,l)*1.4,1.); }',
+      }));
+      this.moon.scale.setScalar(look.radius * 0.11); g.add(this.moon);
+    }
+  }
+
+  private lineMat(color: string, opacity: number) {
+    const m = new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false, fog: false });
+    this.reticleMats.push(m); m.userData.base = opacity; return m;
+  }
+
+  /** Telemetry rings drawn flat to the screen around the focused body. Unit radius, scaled per body. */
+  private buildReticle() {
+    const circle = (r: number, a0 = 0, a1 = Math.PI * 2, n = 256) => { const p: THREE.Vector3[] = []; for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * (i / n); p.push(new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, 0)); } return new THREE.BufferGeometry().setFromPoints(p); };
+    this.reticle.add(new THREE.Line(circle(1.2), this.lineMat('#dfe9ee', 0.1)));
+    const ticks: THREE.Vector3[] = [];
+    for (let i = 0; i < 180; i++) { const a = (i / 180) * Math.PI * 2, long = i % 15 === 0, mid = i % 5 === 0; const r0 = 1.255, r1 = long ? 1.31 : mid ? 1.285 : 1.272; ticks.push(new THREE.Vector3(Math.cos(a) * r0, Math.sin(a) * r0, 0), new THREE.Vector3(Math.cos(a) * r1, Math.sin(a) * r1, 0)); }
+    this.tickRing.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(ticks), this.lineMat('#dfe9ee', 0.2)));
+    this.reticle.add(this.tickRing);
+    for (const a of [Math.PI * 0.18, Math.PI * 1.18]) this.reticle.add(new THREE.Line(circle(1.42, a, a + 0.5, 48), this.lineMat('#6bf0a8', 0.55)));
+    // Cross-hair stubs at the four compass points.
+    const st: THREE.Vector3[] = [];
+    for (let i = 0; i < 4; i++) { const a = (i / 4) * Math.PI * 2; st.push(new THREE.Vector3(Math.cos(a) * 1.36, Math.sin(a) * 1.36, 0), new THREE.Vector3(Math.cos(a) * 1.5, Math.sin(a) * 1.5, 0)); }
+    this.reticle.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(st), this.lineMat('#dfe9ee', 0.35)));
+    this.reticle.renderOrder = 4;
+    this.reticle.traverse((o) => { o.renderOrder = 4; });
+    this.scene.add(this.reticle);
+  }
+
+  private buildSky() {
+    const sky = new THREE.Mesh(new THREE.SphereGeometry(1400, 32, 20), new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false, uniforms: { uTime: U.uTime },
+      vertexShader: 'varying vec3 vObj,vW; void main(){ vObj=position; vW=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+      fragmentShader: NOISE3 + `varying vec3 vObj,vW; uniform float uTime;
+        void main(){ vec3 n=normalize(vObj);
+          float band=exp(-pow(dot(n,normalize(vec3(.3,1.,-.2)))/.22,2.));
+          float f=fbm(n*2.6), g=fbm(n*7.+f*2.);
+          vec3 c=vec3(.003,.004,.008)+vec3(.012,.016,.03)*band*g*1.6+vec3(.02,.008,.014)*pow(f,4.)*1.5*band;
+          float dust=smoothstep(.55,.75,fbm(n*5.+3.))*band; c*=1.-dust*.6;
+          gl_FragColor=vec4(c,1.); }`,
+    }));
+    this.scene.add(sky);
+    const N = 6000, pos = new Float32Array(N * 3), col = new Float32Array(N * 3), size = new Float32Array(N), ph = new Float32Array(N);
+    const temps = [[0.7, 0.8, 1], [0.88, 0.93, 1], [1, 1, 1], [1, 0.93, 0.82], [1, 0.8, 0.62]];
+    const v = new THREE.Vector3(), bandN = new THREE.Vector3(0.3, 1, -0.2).normalize();
+    for (let i = 0; i < N; i++) {
+      // Bias some stars into the galactic band.
+      do { v.set(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1); } while (v.lengthSq() > 1 || v.lengthSq() < 0.01);
+      v.normalize();
+      if (i % 3 === 0) { v.addScaledVector(bandN, -v.dot(bandN) * (0.85 + Math.random() * 0.15)).normalize(); }
+      v.multiplyScalar(1200); pos.set([v.x, v.y, v.z], i * 3);
+      const m = Math.pow(Math.random(), 9);
+      size[i] = 1 + m * 5.2;
+      const t = temps[Math.min(4, Math.floor(Math.pow(Math.random(), 0.8) * 5))];
+      const b = 0.35 + m * 3.2 + Math.random() * 0.25;
+      col.set([t[0] * b, t[1] * b, t[2] * b], i * 3);
+      ph[i] = Math.random() * 6.28;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('aCol', new THREE.BufferAttribute(col, 3));
+    g.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+    g.setAttribute('aPh', new THREE.BufferAttribute(ph, 1));
+    const stars = new THREE.Points(g, new THREE.ShaderMaterial({
+      uniforms: { uTime: U.uTime, uPx: { value: Math.min(2, devicePixelRatio || 1) } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: 'attribute vec3 aCol; attribute float aSize, aPh; uniform float uTime, uPx; varying vec3 vC; varying float vS; void main(){ vC=aCol*(.86+.14*sin(uTime*(.6+aPh*.3)+aPh*9.)); vS=aSize; gl_PointSize=aSize*uPx*(aSize>4.?2.2:1.); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+      fragmentShader: 'varying vec3 vC; varying float vS; void main(){ vec2 p=gl_PointCoord-.5; float big=step(4.,vS); float k=mix(1.,3.,big); float d=length(p)*2.*k; float a=exp(-d*d*3.5); if(big>0.){ vec2 q=abs(p)*2.; a+=(exp(-q.x*55.)*exp(-q.y*5.)+exp(-q.y*55.)*exp(-q.x*5.))*.55; } gl_FragColor=vec4(vC*a,1.); }',
+    }));
+    stars.frustumCulled = false;
+    this.scene.add(stars);
+  }
+
+  /** The body the title screen frames: today's daily planet. */
+  private get daily() { return dailyChallenge(dateKey()).planet.id; }
+
+  show(view: string) { if (this.view === 'golfer' && view !== 'golfer') this.snap = true; this.view = view; }
   private ray = new THREE.Raycaster();
-  /** The planet under a point in normalised device coordinates, if any. Rings are left out so the far planet can be picked through them. */
+  /** The planet under a point in normalised device coordinates, if any. */
   pick(x: number, y: number): string | null {
     this.ray.setFromCamera(new THREE.Vector2(x, y), this.camera);
-    const hit = this.ray.intersectObjects(Object.values(this.planets), false)[0];
-    return hit ? Object.keys(this.planets).find((id) => this.planets[id] === hit.object) ?? null : null;
+    const hit = this.ray.intersectObjects(Object.values(this.bodies), false)[0];
+    return hit ? Object.keys(this.bodies).find((id) => this.bodies[id] === hit.object) ?? null : null;
   }
 
-  private frameCam = new THREE.PerspectiveCamera();
-  /**
-   * Hangs the chosen planet low on the right, clear of the side panel, with the other
-   * planet up in the distance beyond it so it can be clicked.
-   */
-  private framePlanet(id: string, orbit: number) {
-    const p = this.planets[id].position, r = this.planets[id].scale.x;
-    const other = Object.values(this.planets).find((q) => q !== this.planets[id])!.position;
-    const out = p.clone().sub(other).setY(0).normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.3 + Math.sin(orbit) * 0.015);
-    this.pos.copy(p).addScaledVector(out, r * 4.5);
-    this.pos.y += r * 2.8;
-    const c = this.frameCam, tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
-    c.position.copy(this.pos);
-    c.lookAt(p);
-    c.rotateY(Math.atan(0.42 * tan * this.camera.aspect));
-    c.rotateX(Math.atan(0.4 * tan));
-    this.aim.copy(this.pos).add(c.getWorldDirection(new THREE.Vector3()).multiplyScalar(this.pos.distanceTo(p)));
-  }
   private golferX = 0.35;
   /** x is where the figure should stand across the screen, in normalised device coordinates. */
-  showGolfer(id: string, x: number) { this.view = 'golfer'; this.golferX = x; this.figures.forEach((f, k) => { f.root.visible = k === id; }); }
+  showGolfer(id: string, x: number) { this.view = 'golfer'; this.golferX = x; this.snap = true; this.figures.forEach((f, k) => { f.root.visible = k === id; }); }
+
+  /**
+   * Where the focused body sits on screen for the current layout: centre in NDC and radius as a share of half the
+   * screen height. Kept in step with the breakpoints in orbit.css so the planet never sits under the panels.
+   */
+  private layout(): { x: number; y: number; r: number } {
+    const w = innerWidth, h = innerHeight, a = w / h, chart = this.view !== 'title';
+    if (a < 0.9) {
+      // Phones and narrow windows, portrait: planet up top, panels below.
+      const pw = Math.min(1, a / 0.62);
+      return chart ? { x: 0, y: 0.5, r: 0.27 * pw } : { x: 0, y: 0.28, r: 0.4 * pw };
+    }
+    if (h <= 500) return chart ? { x: 0.42, y: 0.02, r: 0.56 } : { x: 0.4, y: 0.02, r: 0.6 };
+    const wide = Math.min(1, (a - 0.9) / 0.7);
+    return chart ? { x: 0.3 * wide, y: 0.02, r: 0.6 } : { x: 0.24 * wide, y: 0.06, r: 0.64 };
+  }
 
   update(dt: number, time: number) {
-    for (const p of Object.values(this.planets)) p.rotation.y += dt * 0.012;
-    const orbit = time * 0.05;
+    for (const s of this.spin) s.o.rotation.y += dt * s.s;
+    for (const g of Object.values(this.groups)) g.updateMatrixWorld();
+    for (const r of this.rots) r.u.value.setFromMatrix4(r.mesh.matrixWorld);
+    if (this.moon) { const a = this.moonA - time * 0.01, R = this.radius.undertow * 1.9; this.moon.position.set(Math.cos(a) * R, Math.sin(a) * R * 0.22, Math.sin(a) * R); }
+    if (this.sat && this.survey) { const a = -0.4 + ((time * 0.02) % 1) * Math.PI * 1.55, R = this.radius.vitrine * 2.45; this.sat.position.set(Math.cos(a) * R, 0, Math.sin(a) * R); }
+    const cam = this.camera;
     if (this.view === 'golfer') {
-      this.pos.set(120 + 3.9, 1.25, 120 + 1.4);
-      const c = this.frameCam;
-      c.position.copy(this.pos); c.lookAt(120, 0.98, 120);
-      c.rotateY(Math.atan(this.golferX * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * this.camera.aspect));
-      this.aim.copy(this.pos).add(c.getWorldDirection(new THREE.Vector3()).multiplyScalar(4));
+      cam.clearViewOffset();
+      this.reticle.visible = false;
+      const st = this.stage.position;
+      this.golferPos.set(st.x + 3.9, 1.25, st.z + 1.4);
+      cam.position.copy(this.golferPos); cam.lookAt(st.x, 0.98, st.z);
+      cam.rotateY(Math.atan(this.golferX * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * cam.aspect));
+      this.golferAim.copy(this.golferPos).add(cam.getWorldDirection(new THREE.Vector3()).multiplyScalar(4));
+      cam.lookAt(this.golferAim);
       for (const f of this.figures.values()) if (f.root.visible) { f.root.rotation.y = -0.25 + Math.sin(time * 0.3) * 0.35; f.idle(time); }
-    } else if (this.view === 'title') { this.pos.set(Math.sin(orbit) * 4 - 2, 1.5, 34); this.aim.set(3, 0, 0); } else this.framePlanet(this.view, orbit);
-    const jump = this.camera.position.distanceTo(this.pos) > 80;
-    const k = jump ? 1 : 1 - Math.exp(-dt * 1.9);
-    this.camera.position.lerp(this.pos, k);
-    this.curAim.lerp(this.aim, k);
-    this.camera.lookAt(this.curAim);
-    // The ship keeps station ahead of the camera.
-    const s = this.ship;
-    s.thrust = 0.5;
-    // On a planet screen it holds in the open sky above the panel's edge, clear of both planets.
-    const bob = Math.sin(time * 0.6) * 0.06;
-    const anchor = (this.view === 'title' ? new THREE.Vector3(2.1, -1.35 + bob, -9) : new THREE.Vector3(1.2, 2.6 + bob, -17)).applyMatrix4(this.camera.matrixWorld);
-    s.root.position.lerp(anchor, jump ? 1 : 1 - Math.exp(-dt * 3));
-    // On planet screens the heading follows the camera, so the ship shows the same profile at either planet.
-    const f = this.camera.getWorldDirection(new THREE.Vector3());
-    s.yaw = (this.view === 'title' ? 0.62 : Math.atan2(-f.x, -f.z) - 0.68) + Math.sin(time * 0.25) * 0.05;
-    s.update(dt, time);
-    s.root.rotation.z = 0.12;
-    s.root.visible = this.view !== 'golfer';
+      return;
+    }
+    const id = this.view === 'title' || !this.groups[this.view] ? this.daily : this.view;
+    const L = this.layout(), R = this.radius[id];
+    const tanH = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2));
+    const dist = R / Math.sin(Math.atan(L.r * tanH));
+    const k = this.snap ? 1 : 1 - Math.exp(-dt * 2.1);
+    this.snap = false;
+    const c = this.cur;
+    c.c.lerp(this.groups[id].position, k); c.d += (dist - c.d) * k; c.x += (L.x - c.x) * k; c.y += (L.y - c.y) * k;
+    c.ret += ((this.view === 'title' ? 0.55 : 1) - c.ret) * (1 - Math.exp(-dt * 3));
+    const sway = new THREE.Vector3().copy(this.camDir).applyAxisAngle(new THREE.Vector3(0, 1, 0), Math.sin(time * 0.045) * 0.07);
+    cam.position.copy(c.c).addScaledVector(sway, c.d);
+    cam.lookAt(c.c);
+    const W = 1000 * cam.aspect, Hh = 1000;
+    cam.setViewOffset(W, Hh, -c.x * W / 2, c.y * Hh / 2, W, Hh);
+    cam.updateMatrixWorld();
+    // Telemetry rings ride the focused body, flat to the screen.
+    this.reticle.visible = true;
+    this.reticle.position.copy(c.c);
+    this.reticle.quaternion.copy(cam.quaternion);
+    this.reticle.scale.setScalar(R);
+    this.tickRing.rotation.z = time * 0.012;
+    // Fade the rings while the camera is still travelling between bodies.
+    const settle = THREE.MathUtils.clamp(1 - c.c.distanceTo(this.groups[id].position) / 20, 0, 1);
+    for (const m of this.reticleMats) m.opacity = (m.userData.base as number) * (m.userData.base === 0.18 ? 1 : c.ret * settle);
   }
 }

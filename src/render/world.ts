@@ -56,7 +56,7 @@ function toneReady(root: THREE.Object3D) {
     for (const x of [m].flat()) {
       if (!(x instanceof THREE.ShaderMaterial) || x.fragmentShader.includes('tonemapping_fragment')) continue;
       const i = x.fragmentShader.lastIndexOf('}');
-      x.fragmentShader = x.fragmentShader.slice(0, i) + TONE + '\n' + x.fragmentShader.slice(i);
+      x.fragmentShader = x.fragmentShader.slice(0, i) + '\n' + TONE + '\n' + x.fragmentShader.slice(i);
       x.needsUpdate = true;
     }
   });

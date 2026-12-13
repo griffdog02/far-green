@@ -115,6 +115,16 @@ dd { margin: 0; }
 .scorecard .sign { display: flex; justify-content: space-between; gap: 12px; border-top: 1px solid var(--rule); padding-top: 7px; }
 .scorecard .sign em { font-family: 'Brush Script MT', 'Segoe Script', cursive; font-size: 16px; color: var(--ink); margin-left: 4px; }
 
+/* Each planet's map palette, for courses without a card style of their own. Course rules below override these. */
+.sc-planet-vitrine { --rough: #2a2833; --fair: #4c4a5c; --green: #8fb3a0; --sand: #cbbf9a; --water: #0d0c14; --mirror: #c9d8e6; }
+.sc-planet-undertow { --rough: #142028; --fair: #2c4a44; --green: #5f9478; --sand: #a8946f; --water: #0f4a63; --mirror: #ccc; }
+.sc-planet-hearth { --rough: #2a1c1a; --fair: #4a332c; --green: #7fae7a; --sand: #8a7a6a; --water: #d2521e; --mirror: #ccc; }
+.sc-planet-orchard { --rough: #13302a; --fair: #2c5a46; --green: #7fd6a2; --sand: #d8c070; --water: #d98a3c; --mirror: #ccc; }
+.sc-planet-tether { --rough: #1c222c; --fair: #34404e; --green: #5fc8d8; --sand: #7d8794; --water: #04060a; --mirror: #b9c8d8; }
+.sc-planet-lull { --rough: #3a3850; --fair: #5c5a7a; --green: #a8c8d8; --sand: #d6d0e6; --water: #a59ad8; --mirror: #e0e0f0; }
+.sc-planet-aloft { --rough: #2c3a4c; --fair: #4a6680; --green: #8fd0a8; --sand: #e8e0c8; --water: #e8eef6; --mirror: #ddd; }
+.scorecard svg .crust { fill: #ffb35c; fill-opacity: .35; stroke: #ffb35c; stroke-width: 1; vector-effect: non-scaling-stroke; }
+
 .sc-gallery { --paper: #f3ede1; --ink: #1d1c20; --dim2: #6b6457; --rule: rgba(29, 28, 32, .22); --accent: #9a7836; --tint: rgba(154, 120, 54, .12);
   --rough: #e6dece; --fair: #d3c9b1; --green: #a3b48c; --sand: #ead49d; --water: #4a4552; --mirror: #d6e2ea;
   box-shadow: inset 0 0 0 6px var(--paper), inset 0 0 0 7px var(--ink), 0 24px 70px rgba(0, 0, 0, .55); padding: 22px 24px 18px; }

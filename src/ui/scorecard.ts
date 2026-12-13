@@ -45,7 +45,7 @@ function prop(p: PropDef, u: number): string {
 }
 
 /** One hole, tee at the bottom, as a yardage-book sketch. */
-function holeMap(h: HoleDef): string {
+function holeMap(h: HoleDef, scale = 1): string {
   const s = spine(h), g = s[s.length - 1];
   // Frame the playing corridor and everything that touches it.
   let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
@@ -55,6 +55,7 @@ function holeMap(h: HoleDef): string {
   for (const m of h.mirrors ?? []) grow(m.at[0], -m.at[1], Math.max(m.hw, m.hl));
   for (const w of h.wells ?? []) grow(w.at[0], -w.at[1], w.r * 3);
   for (const v of h.vents ?? []) grow(v.at[0], -v.at[1], v.r);
+  for (const b of h.basins ?? []) grow(b.at[0], -b.at[1], Math.min(Math.max(b.rx, b.rz), 90));
   grow(g.x, g.z, Math.max(h.green.rx, h.green.rz) * 1.6);
   // Keep the sketch from getting too thin to read on long, straight holes.
   const span = z1 - z0, minW = span * 0.42;
@@ -85,10 +86,18 @@ function holeMap(h: HoleDef): string {
   }
 
   const G = h.green, pin = { x: g.x + h.pin[0], z: g.z - h.pin[1] };
+  const island = (h.basins ?? []).some((b) => {
+    const r = ((b.rot ?? 0) * Math.PI) / 180, dx = g.x - b.at[0], dz = g.z + b.at[1];
+    const u = (dx * Math.cos(r) + dz * Math.sin(r)) / b.rx, v = (-dx * Math.sin(r) + dz * Math.cos(r)) / b.rz;
+    return u * u + v * v < 1;
+  });
   const parts = [
     `<rect class="r" x="${f1(x0)}" y="${f1(z0)}" width="${f1(x1 - x0)}" height="${f1(z1 - z0)}"/>`,
-    ...(h.basins ?? []).map((b) => ell(b.at[0], -b.at[1], b.rx, b.rz, b.rot, 'w')),
     fair,
+    // Liquid carves through the fairway, so it is drawn over it: channels split the ribbon and moats ring island greens.
+    ...(h.basins ?? []).map((b) => ell(b.at[0], -b.at[1], b.rx, b.rz, b.rot, 'w')),
+    // An island green keeps a collar of dry ground round the putting surface.
+    ...(island ? [ell(g.x, g.z, f1(G.rx + 9 * scale), f1(G.rz + 9 * scale), G.rot, 'f')] : []),
     ...(h.mirrors ?? []).map((m) => `<rect class="m" x="${m.at[0] - m.hw}" y="${-m.at[1] - m.hl}" width="${m.hw * 2}" height="${m.hl * 2}"${m.rot ? ` transform="rotate(${m.rot} ${m.at[0]} ${-m.at[1]})"` : ''}/>`),
     ...(h.sand ?? []).map((b) => ell(b.at[0], -b.at[1], b.rx, b.rz, b.rot, 's')),
     ell(g.x, g.z, G.rx, G.rz, G.rot, 'g'),
@@ -164,13 +173,13 @@ export function scorecard(c: CourseDef): string {
   const cols = (f: (h: HoleDef, i: number) => string, tot = '') => `${c.holes.map((h, i) => `<td>${f(h, i)}</td>`).join('')}<td class="tot">${tot}</td>`;
   const swatch = (cls: string) => `<svg viewBox="0 0 10 10" aria-hidden="true">${cls === 'pf' ? '<path class="pf" d="M1 5h8"/>' : cls === 'vent' ? '<circle class="vent" cx="5" cy="5" r="4"/><circle class="vent" cx="5" cy="5" r="1.8"/>' : cls === 'pl' ? '<circle class="pl" cx="5" cy="5" r="2.4"/>' : `<rect class="${cls}" x="1" y="1" width="8" height="8" rx="${cls === 'pull' || cls === 'push' ? 4 : 1}"/>`}</svg>`;
 
-  return `<aside class="scorecard sc-${c.id}" aria-label="${c.name} scorecard">
+  return `<aside class="scorecard sc-planet-${c.planet} sc-${c.id}" aria-label="${c.name} scorecard">
     <header>
       <div><span class="kicker">${planet(c.planet).name} · ${fl.kicker}</span><h3>${c.name}</h3></div>
       <span class="crest" aria-hidden="true">${fl.crest}</span>
     </header>
     <div class="maps">${c.holes.map((h, i) => `<figure>
-      <span class="no">${i + 1}</span>${holeMap(h)}
+      <span class="no">${i + 1}</span>${holeMap(h, planet(c.planet).scale)}
       <figcaption><strong>${h.name}</strong><span>Par ${h.par} · ${Math.round(lens[i] * k)} ${yd ? 'yd' : 'm'}</span></figcaption>
     </figure>`).join('')}</div>
     <table class="sc-table">

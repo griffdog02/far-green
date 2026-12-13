@@ -98,8 +98,20 @@ function bot(round: Round): ShotInput {
   const putt = pick.type === 'putt';
   const aims = putt ? 17 : 9, spread = putt ? 0.16 : 0.5;
   const clubs = putt || pick.type !== 'full' ? [pick.club] : [pick.club, '5I', '8I', 'SW'] as const;
-  for (const club of clubs) for (let a = 0; a < aims; a++) for (const power of putt ? [0.5, 0.6, 0.7, 0.8, 0.9, 1] : [0.45, 0.6, 0.75, 0.88, 1]) {
-    const i = base({ club, type: pick.type, aim: aim + ((a / (aims - 1)) * 2 - 1) * spread, power, puttRange: puttRangeFor(dist), clock: 1 });
+  // Besides the pin, aim down the hole: at the centreline a drive ahead, so doglegs and island chains are played as designed.
+  const aimsAt = [aim];
+  if (!putt && dist > pl.driverCarry * 0.6) {
+    let bi = 0, bd = 1e9;
+    field.nodes.forEach((n, i) => { const d = Math.hypot(n.x - p.pos.x, n.z - p.pos.z); if (d < bd) { bd = d; bi = i; } });
+    for (const frac of [0.55, 0.8]) {
+      let run = 0, j = bi;
+      while (j + 1 < field.nodes.length && run < pl.driverCarry * frac) { run += Math.hypot(field.nodes[j + 1].x - field.nodes[j].x, field.nodes[j + 1].z - field.nodes[j].z); j++; }
+      const n = field.nodes[j], a2 = Math.atan2(n.x - p.pos.x, -(n.z - p.pos.z));
+      if (Math.abs(a2 - aim) > spread * 0.6) aimsAt.push(a2);
+    }
+  }
+  for (const centre of aimsAt) for (const club of clubs) for (let a = 0; a < aims; a++) for (const power of putt ? [0.5, 0.6, 0.7, 0.8, 0.9, 1] : [0.45, 0.6, 0.75, 0.88, 1]) {
+    const i = base({ club, type: pick.type, aim: centre + ((a / (aims - 1)) * 2 - 1) * (centre === aim ? spread : spread * 0.5), power, puttRange: puttRangeFor(dist), clock: 1 });
     const r = simulate(field, p.pos, buildLaunch(i, p.golfer, pl, p.lie), { ...FULL_SIM, clock: 1, dt: 1 / 120 });
     const surf = field.surface(r.end.x, r.end.z);
     const v = r.outcome === 'holed' ? -1 : (r.outcome === 'rest' ? 0 : 150) + left(r.end.x, r.end.z) + (surf === 'wild' ? 25 : surf === 'sand' ? 15 : surf === 'rough' ? 6 : 0);

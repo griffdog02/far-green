@@ -35,9 +35,36 @@ function contactShadow(size: number, strength = 0.55): THREE.Mesh {
 }
 
 export type Quality = 'low' | 'medium' | 'high';
+/**
+ * The same tone curve the composer's final pass applies (ACES fit, then gamma), so a frame drawn straight to the
+ * screen matches one that went through the composer. Output colour space is left linear because the curve already
+ * encodes for display.
+ */
+THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace(
+  'vec3 CustomToneMapping( vec3 color ) { return color; }',
+  'vec3 CustomToneMapping( vec3 color ) { color = max( color * toneMappingExposure * .82, 0. ); color = clamp( ( color * ( 2.51 * color + .03 ) ) / ( color * ( 2.43 * color + .59 ) + .14 ), 0., 1. ); return pow( color, vec3( 1. / 2.2 ) ); }',
+);
+const TONE = '#include <tonemapping_fragment>';
+/**
+ * Hand-written shaders write linear HDR colour. Through the composer that is what the passes expect; straight to the
+ * screen it needs the tone curve too. The include is a no-op when drawing into a render target, so it is safe either way.
+ */
+function toneReady(root: THREE.Object3D) {
+  root.traverse((o) => {
+    const m = (o as THREE.Mesh).material;
+    if (!m) return;
+    for (const x of [m].flat()) {
+      if (!(x instanceof THREE.ShaderMaterial) || x.fragmentShader.includes('tonemapping_fragment')) continue;
+      const i = x.fragmentShader.lastIndexOf('}');
+      x.fragmentShader = x.fragmentShader.slice(0, i) + TONE + '\n' + x.fragmentShader.slice(i);
+      x.needsUpdate = true;
+    }
+  });
+}
 const QUALITY = {
   // Low (phones) has no shadow map: contact shadows under the ball, pin and golfer carry the depth instead.
-  low: { px: 0.8, msaa: 0, bloom: false, shadow: 0, detail: 2.4, density: 0.35 },
+  // Low draws straight to the screen with native MSAA at up to 2x pixel ratio: sharp edges are worth more than effects.
+  low: { px: 2, msaa: 0, bloom: false, shadow: 0, detail: 2.4, density: 0.35 },
   medium: { px: 1.25, msaa: 4, bloom: true, shadow: 2048, detail: 1.6, density: 0.8 },
   high: { px: 2, msaa: 4, bloom: true, shadow: 4096, detail: 1.1, density: 1.25 },
 };
@@ -53,7 +80,7 @@ const FinalShader = {
     void main(){
       vec2 c=vUv-.5; float r2=dot(c,c);
       vec2 uv=vUv+c*r2*uTripFx*.05*sin(uTime*.7)+vec2(sin(vUv.y*9.+uTime*.8),cos(vUv.x*8.+uTime*.6))*.0016*uTripFx;
-      float ca=(.0012+.008*uTripFx)*r2*4.+uWarp*.02;
+      float ca=.008*uTripFx*r2*4.+uWarp*.02;
       vec3 col=vec3(texture2D(tDiffuse,uv+c*ca).r,texture2D(tDiffuse,uv).g,texture2D(tDiffuse,uv-c*ca).b);
       if(uWarp>0.){
         // Transit: a corridor of doorways, seen from inside the jump.
@@ -69,7 +96,6 @@ const FinalShader = {
       col=aces(col*uExposure*.82);
       col=pow(col,vec3(1./2.2));
       col*=1.-r2*.55;
-      col+=(hash12(gl_FragCoord.xy+fract(uTime)*91.)-.5)*.028;
       gl_FragColor=vec4(col*uFade,1.);
     }`,
 };
@@ -130,11 +156,22 @@ export class World {
   private blobs: THREE.Mesh[] = [];
   private scaler = new Scaler();
   private hud = PerfHud.fromUrl();
+  /** True when the tier has no bloom: frames go straight to the default framebuffer, antialiased by the GPU. */
+  private direct = false;
+  private vignette: HTMLElement | null = null;
+  private toneCheck = 0;
   time = 0;
   showMap = true;
 
   constructor(canvas: HTMLCanvasElement, quality: Quality) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.toneMapping = THREE.CustomToneMapping;
+    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+    // Direct frames have no final pass, so the vignette is a CSS layer just above the canvas.
+    this.vignette = document.createElement('div');
+    this.vignette.id = 'vignette';
+    this.vignette.style.cssText = 'position:fixed;inset:0;pointer-events:none;display:none;background:radial-gradient(ellipse farthest-corner at 50% 50%,rgba(0,0,0,0) 0%,rgba(0,0,0,.07) 50%,rgba(0,0,0,.155) 75%,rgba(0,0,0,.275) 100%)';
+    canvas.after(this.vignette);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.scene.fog = new THREE.Fog('#000', 1, 2);
@@ -149,6 +186,8 @@ export class World {
     this.scene.add(this.sky, this.hole, this.sun, this.sun.target, this.ball, this.trail.mesh, this.preview.mesh, this.ship.root, this.ballBlob);
     this.map = new StarMap();
     this.map.bake(this.renderer);
+    toneReady(this.scene);
+    toneReady(this.map.scene);
     this.setQuality(quality);
     addEventListener('resize', () => this.resize());
   }
@@ -167,6 +206,14 @@ export class World {
     if (this.bloom) this.composer.addPass(this.bloom);
     this.final = new ShaderPass(FinalShader);
     this.composer.addPass(this.final);
+    this.direct = !Q.bloom;
+    if (this.vignette) this.vignette.style.display = this.direct ? 'block' : 'none';
+    if (this.direct) {
+      // A warp still runs through the composer; compile the orbit view for that path now rather than mid-transit.
+      this.renderer.setRenderTarget(this.composer.readBuffer);
+      this.renderer.compile(this.map.scene, this.map.camera);
+      this.renderer.setRenderTarget(null);
+    }
     const shadows = Q.shadow > 0;
     if (this.renderer.shadowMap.enabled !== shadows) {
       this.renderer.shadowMap.enabled = shadows;
@@ -184,7 +231,10 @@ export class World {
 
   resize() {
     const w = innerWidth, h = innerHeight;
-    const px = Math.min(devicePixelRatio * (this.q === 'low' ? 0.8 : 1), QUALITY[this.q].px, touch ? MAX_TOUCH_DPR : Infinity) * this.scaler.scale;
+    const base = Math.min(devicePixelRatio, QUALITY[this.q].px, touch ? MAX_TOUCH_DPR : Infinity);
+    // The scaler never takes a sharp screen below about 1.35x: past that, softness costs more than a few frames.
+    this.scaler.floor = Math.min(1, Math.max(0.75, 1.35 / base));
+    const px = base * this.scaler.scale;
     this.renderer.setPixelRatio(px);
     this.renderer.setSize(w, h, false);
     this.composer.setPixelRatio(px);
@@ -241,7 +291,14 @@ export class World {
     // Compile now, while the transit still covers the screen.
     this.camera.position.set(0, field.tee.y + 2, 6);
     this.camera.lookAt(0, field.tee.y, -20);
+    toneReady(this.scene);
     await this.renderer.compileAsync(this.scene, this.camera);
+    if (this.direct) {
+      // The arrival warp and auto-flight warps draw this scene through the composer: compile that variant too.
+      this.renderer.setRenderTarget(this.composer.readBuffer);
+      await this.renderer.compileAsync(this.scene, this.camera);
+      this.renderer.setRenderTarget(null);
+    }
   }
 
   private unload() {
@@ -371,7 +428,15 @@ export class World {
       this.sun.target.position.set(Math.round(this.focus.x / t) * t, Math.round(this.focus.y / t) * t, Math.round(this.focus.z / t) * t);
       this.sun.position.copy(this.sun.target.position).addScaledVector(U.uSunDir.value, 420);
     }
-    this.composer.render(dt);
+    if (++this.toneCheck % 60 === 0) toneReady(this.scene); // late additions, such as the boss gunnery
+    if (this.direct && this.final.uniforms.uWarp.value <= 0.001) {
+      // Straight to the default framebuffer: native MSAA, no offscreen resolve, one pass.
+      this.renderer.toneMappingExposure = this.final.uniforms.uExposure.value;
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.renderPass.scene, this.renderPass.camera);
+    } else {
+      this.composer.render(dt);
+    }
     if (this.scaler.update(dt)) this.resize();
     this.hud?.update(dt, this.renderer, this.scaler.scale);
   }

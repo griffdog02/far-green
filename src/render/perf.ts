@@ -10,7 +10,8 @@ export class Scaler {
   private slow = 0;
   private fast = 0;
   private settle = 0;
-  static readonly FLOOR = 0.75;
+  /** Lowest scale; World sets it so the pixel ratio stays near 1.35x or above on sharp screens. */
+  floor = 0.75;
   /** ?fixeddpr turns scaling off, for like-for-like measurements. */
   private off = typeof location !== 'undefined' && new URLSearchParams(location.search).has('fixeddpr');
 
@@ -22,9 +23,9 @@ export class Scaler {
     this.avg += (dt - this.avg) * 0.08;
     // Give a resize a moment to show its effect before judging again.
     if (this.settle > 0) { this.settle -= dt; return false; }
-    if (this.avg > 0.0185) { this.slow += dt; this.fast = 0; } else if (this.avg < 0.013) { this.fast += dt; this.slow = 0; } else { this.slow = this.fast = 0; }
+    if (this.avg > 0.019) { this.slow += dt; this.fast = 0; } else if (this.avg < 0.013) { this.fast += dt; this.slow = 0; } else { this.slow = this.fast = 0; }
     let next = this.scale;
-    if (this.slow > 1.2 && this.scale > Scaler.FLOOR) next = Math.max(Scaler.FLOOR, this.scale - 0.1);
+    if (this.slow > 1.5 && this.scale > this.floor) next = Math.max(this.floor, this.scale - 0.1);
     else if (this.fast > 4 && this.scale < 1) next = Math.min(1, this.scale + 0.05);
     if (next === this.scale) return false;
     this.scale = +next.toFixed(2);

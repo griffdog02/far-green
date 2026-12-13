@@ -194,7 +194,7 @@ export class BossView {
     }
   }
 
-  /** Where each core is now, for the gun. Broken cores are left out. */
+  /** Where each core is now. Broken cores are left out. */
   targets(coreClock: number, hp: number[]): { i: number; p: THREE.Vector3; r: number }[] {
     return this.field.cores.flatMap((c, i) => {
       if (hp[i] <= 0) return [];

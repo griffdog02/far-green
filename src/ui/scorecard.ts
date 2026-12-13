@@ -185,7 +185,7 @@ export function bossCard(b: BossDef): string {
     </figure></div>
     <footer>
       <p>${b.blurb}</p>
-      <p><strong>Rule.</strong> The green is sealed until all three ${b.core[1]} break. A ball breaks a ${b.core[0]} outright. Your ship’s gun cracks one, once per stroke; three cracks break it. Hole out to win. At par + 5 the boss keeps the green.</p>
+      <p><strong>Rule.</strong> The green is sealed until all three ${b.core[1]} break. A ball breaks a ${b.core[0]} outright. Hole out to win. At par + 5 the boss keeps the green.</p>
       <p class="sign"><span>${best?.score ? `Best ${best.score}` : 'Not yet beaten'}</span><span>Attested <em>${b.name}</em></span></p>
     </footer>
   </aside>`;

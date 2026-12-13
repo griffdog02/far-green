@@ -31,9 +31,6 @@ export interface StrokeOutcome {
   broke: number[];
 }
 
-/** A gun hit on a boss core, made from the ship between strokes. */
-export interface Crack { hole: number; stroke: number; core: number }
-
 /** Putts left this close are conceded, in metres (3 feet). */
 export const GIMME = 0.914;
 
@@ -49,15 +46,14 @@ export class Round {
   field: Field;
   readonly players: Player[];
   readonly log: Stroke[] = [];
-  readonly cracks: Crack[] = [];
   /** The holes of this round. A boss hole can be added once the course is done. */
   readonly holes: HoleDef[];
-  /** Gun hits each boss core can still take, and the stroke count when the gun last hit it. */
+  /** Hits each boss core can still take. A ball breaks a core outright. */
   hp: number[] = [];
-  private crackedAt: number[] = [];
   /** Concede putts inside this distance. 0 turns gimmes off. */
   gimme = GIMME;
-  private undoState: { turn: number; players: Player[]; strokes: number; hp: number[]; crackedAt: number[] } | null = null;
+  /** One snapshot before each stroke on this hole, newest last, so strokes can be taken back one at a time. */
+  private undoStack: { turn: number; players: Player[]; strokes: number; hp: number[] }[] = [];
 
   /** Pass holes to play something other than the course's own holes, such as its planet's boss alone. */
   constructor(readonly course: CourseDef, readonly planet: PlanetDef, golfers: GolferDef[], holes?: HoleDef[]) {
@@ -81,26 +77,11 @@ export class Round {
   private armBoss() {
     const b = this.def.boss;
     this.hp = b ? b.cores.map(() => b.hp) : [];
-    this.crackedAt = this.hp.map(() => -1);
   }
   private syncBoss() { this.field.setBroken(this.hp.map((h) => h <= 0)); }
 
   /** Strokes on this hole so far, the most of any player. */
   private get strokesNow() { return Math.max(...this.players.map((q) => q.strokes)); }
-
-  /** Whether the gun can hit this core now: it must be standing, and each core takes one gun hit per stroke. */
-  canCrack(core: number) { return !!this.boss && this.hp[core] > 0 && this.crackedAt[core] !== this.strokesNow && !this.holeDone; }
-
-  /** A gun hit on a core. Returns 'broken' when it was the last one the core could take. */
-  crack(core: number): 'cracked' | 'broken' | null {
-    if (!this.canCrack(core)) return null;
-    this.hp[core]--;
-    this.crackedAt[core] = this.strokesNow;
-    this.cracks.push({ hole: this.hole, stroke: this.strokesNow, core });
-    if (this.hp[core] > 0) return 'cracked';
-    this.syncBoss();
-    return 'broken';
-  }
 
   distance(p = this.player): number { return Math.hypot(this.field.pin.x - p.pos.x, this.field.pin.z - p.pos.z); }
 
@@ -112,10 +93,10 @@ export class Round {
   play(input: ShotInput): StrokeOutcome {
     const p = this.player;
     if (p.done) throw new Error('This player has finished the hole');
-    this.undoState = {
+    this.undoStack.push({
       turn: this.turn, players: this.players.map((q) => ({ ...q, card: [...q.card], pos: { ...q.pos } })), strokes: this.strokesNow,
-      hp: [...this.hp], crackedAt: [...this.crackedAt],
-    };
+      hp: [...this.hp],
+    });
     this.log.push({ player: this.turn, hole: this.hole, input: { ...input } });
     const launch = buildLaunch(input, p.golfer, this.planet, p.lie);
     const result = simulate(this.field, p.pos, launch, {
@@ -158,17 +139,15 @@ export class Round {
     return { result, penalty, finished: p.done, pickedUp, washed, gimme, broke };
   }
 
-  /** A mulligan: the last stroke never happened. Only the most recent stroke can be taken back. */
-  get canUndo() { return this.undoState !== null; }
+  /** A mulligan: the last stroke never happened. Repeat it to go back stroke by stroke to the tee. */
+  get canUndo() { return this.undoStack.length > 0; }
   undo() {
-    const u = this.undoState;
+    const u = this.undoStack.pop();
     if (!u) return;
-    this.undoState = null;
     this.log.pop();
     this.turn = u.turn;
     u.players.forEach((q, i) => Object.assign(this.players[i], q));
-    this.hp = u.hp; this.crackedAt = u.crackedAt;
-    for (let i = this.cracks.length - 1; i >= 0; i--) if (this.cracks[i].hole === this.hole && this.cracks[i].stroke > u.strokes) this.cracks.splice(i, 1);
+    this.hp = u.hp;
     this.syncBoss();
     this.field.setStrokes(u.strokes);
   }
@@ -199,7 +178,7 @@ export class Round {
     this.hole++;
     this.field = field ?? new Field(this.def, this.planet);
     this.turn = 0;
-    this.undoState = null;
+    this.undoStack = [];
     this.armBoss();
     for (const p of this.players) { p.strokes = 0; p.pos = { x: 0, z: 0 }; p.lie = 'tee'; p.done = false; }
   }

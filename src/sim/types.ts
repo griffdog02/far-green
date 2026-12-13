@@ -59,7 +59,7 @@ export interface CoreDef { at: Pt; y: number; r: number; orbit: number; period: 
 /** How the hole is set while a given number of cores are broken. Terrain never changes between phases. */
 export interface PhaseDef { wells?: WellDef[]; vents?: VentDef[]; /** Lowers the liquid by this much. */ drain?: number; line: string }
 export interface BossRig {
-  /** Gun hits that break one core. A golf ball breaks it outright. */
+  /** Hits that break one core. A golf ball breaks it outright, so this is 1. */
   hp: number;
   cores: CoreDef[];
   /** Radius of the dome sealing the green until every core is broken. */
@@ -121,7 +121,7 @@ export interface BossDef {
   core: [string, string];
   coreCol: string;
   hole: HoleDef;
-  lines: { crack: string[]; broken: string[]; open: string; hit: string[]; win: string; lose: string };
+  lines: { broken: string[]; open: string; win: string; lose: string };
 }
 
 export type HeadShape = 'visor' | 'slit' | 'orb' | 'mono' | 'frame' | 'lantern' | 'pipes' | 'plumb';

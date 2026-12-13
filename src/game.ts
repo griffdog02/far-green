@@ -6,8 +6,6 @@ import { planet } from './data/planets';
 import { World } from './render/world';
 import { LOOKS } from './render/atmo';
 import { flatCarry, FULL_SIM, simulate, type SimEvent } from './sim/ball';
-import { RUNS, type Leg } from './data/runs';
-import { Gunnery, Motes, Race, type RaceEvent } from './transit';
 import { clamp, DEG, lerp, smooth } from './sim/math';
 import { GIMME, Round, scoreName, toPar, type StrokeOutcome } from './sim/round';
 import {
@@ -22,7 +20,7 @@ import { dailyChallenge, dateKey, replayDaily } from './sim/daily';
 import { touch } from './device';
 import { leaderboard } from './net/leaderboard';
 
-type State = 'menu' | 'loading' | 'race' | 'intro' | 'aim' | 'swing' | 'flight' | 'settle' | 'fly' | 'done';
+type State = 'menu' | 'loading' | 'intro' | 'aim' | 'swing' | 'flight' | 'settle' | 'done';
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const ease = (dt: number, k: number) => 1 - Math.exp(-dt * k);
 /** A keyboard hint. Touch screens have no keyboard, so they get none. */
@@ -32,8 +30,6 @@ const tap = (t: string) => (touch ? `<span>${t}</span>` : '');
 const UP = new THREE.Vector3(0, 1, 0);
 /** The softest swing that still counts as each shot type. Sets the short end of a club's range. */
 const MIN_POWER: Record<ShotTypeId, number> = { full: 0.45, punch: 0.45, pitch: 0.25, spinner: 0.35, chip: 0.15, flop: 0.3, splash: 0.25, putt: 0.04 };
-/** Motes collected in flight per Glimpse. */
-const SIGNAL = 6;
 
 /** Connects input, rules, view, sound and interface. The rules live in sim/round.ts. */
 export class Game {
@@ -57,19 +53,15 @@ export class Game {
   private zoom = 1;
   private orbit = { yaw: 0, pitch: 0, zoom: 1 };
   private surveyAnchor: THREE.Vector3 | null = null;
-  private glimpse = { free: 1, bank: 0, on: false };
+  /** One Glimpse per hole. */
+  private glimpse = { free: 1, on: false };
   /** Glimpses used on the official daily run so far. */
   private dailyGlimpses = 0;
-  private signal = 0;
   private mullUsed = false;
-  private lastSetup: { shot: ShotInput; planDist: number } | null = null;
-  private motes: Motes | null = null;
-  private race: Race | null = null;
-  private gun: Gunnery | null = null;
+  /** The setup behind each stroke played, newest last, so a mulligan can put the aim back as it was. */
+  private setups: { shot: ShotInput; planDist: number }[] = [];
   /** Boss core state as shown while a shot plays: a core breaks on screen when the ball reaches it. */
   private shownHp: number[] | null = null;
-  private leg: Leg | null = null;
-  private raceOver = 0;
   private landing = V();
   private types: ShotTypeId[] = [];
   private dirty = false;
@@ -102,12 +94,12 @@ export class Game {
       start: (c, g, b) => void this.start(c, g, b), faceBoss: () => void this.faceBoss(),
       club: (s) => this.stepClub(s), type: (id) => this.setType(id),
       strike: (s, h) => { this.shot.spin = s; this.shot.shape = h; this.dirty = true; },
-      address: () => this.address(), survey: () => this.cycleSurvey(), board: () => this.board(),
-      glimpse: () => this.useGlimpse(), mulligan: () => this.mulligan(),
+      address: () => this.address(), survey: () => this.cycleSurvey(),
+      glimpse: () => this.useGlimpse(), mulligan: () => this.mulligan(), restart: () => this.restartHole(),
       resume: () => this.setPaused(false), quit: () => this.quit(), next: () => void this.next(),
       settings: () => this.applySettings(), sound: () => { this.audio.unlock(); this.audio.tick(); },
       daily: () => void this.startDaily(), practice: () => void this.startPractice(),
-      pause: () => { if (!this.paused && ['aim', 'swing', 'fly', 'flight', 'intro', 'race', 'settle'].includes(this.state)) { if (this.state === 'swing') this.backOff(); this.setPaused(true); } },
+      pause: () => { if (!this.paused && ['aim', 'swing', 'flight', 'intro', 'settle'].includes(this.state)) { if (this.state === 'swing') this.backOff(); this.setPaused(true); } },
       back: () => { if (this.state === 'swing') this.backOff(); },
     });
     this.swing.onStrike = (s) => this.strike(s);
@@ -127,17 +119,29 @@ export class Game {
     this.audio.volumes(s.music, s.sfx);
     if (s.quality !== this.quality) { this.quality = s.quality; this.world.setQuality(s.quality); }
     if (this.round) this.round.gimme = s.gimmes || this.mode === 'daily' ? GIMME : 0;
-    document.querySelector<HTMLElement>('#hud')!.dataset.flight = this.autoFly ? 'auto' : 'manual';
     this.dirty = true;
   }
 
   // Input
+
+  private pinchGap() {
+    const [a, b] = [...this.pointers.values()];
+    return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+  }
 
   private planetAt(canvas: HTMLCanvasElement, e: PointerEvent) {
     const r = canvas.getBoundingClientRect();
     return this.world.map.pick(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   }
 
+  /** Fingers and buttons down on the canvas, for two-finger pinch. */
+  private pointers = new Map<number, { x: number; y: number }>();
+  private pinch: { d0: number; z0: number } | null = null;
+  /** From the second finger landing until every finger is up: nothing drags the target in between. */
+  private multi = false;
+  /** A touch in survey places the target once it moves, or on release, so a pinch never drags it. */
+  private pending: { x: number; y: number } | null = null;
+  private surveyPlaced = false;
   private mapDrag: { id: number; x: number; y: number; x0: number; y0: number; moved: boolean; t: number } | null = null;
 
   /** The orbit view is showing its planets: the home screen or the planet chart. Not the golfer select, not menus. */
@@ -182,13 +186,24 @@ export class Game {
       if (e.button === 2 && this.state === 'swing') { this.backOff(); return; }
       if (e.button !== 0) return;
       if (this.state === 'intro') { this.toAim(); return; }
-      if (this.state === 'race') { this.fire(); return; }
-      if (this.state === 'fly' && this.gun) { this.fireGun(); return; }
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const pinchable = (this.state === 'aim' && this.survey > 0) || this.state === 'flight' || this.state === 'settle';
+      if (this.pointers.size === 2 && pinchable) {
+        // A second finger: stop dragging and start zooming from where the zoom is now.
+        this.drag = null; this.pending = null; this.multi = true;
+        this.pinch = { d0: Math.max(10, this.pinchGap()), z0: this.state === 'aim' ? this.zoom : this.orbit.zoom };
+        return;
+      }
+      if (this.multi) return;
       if (this.state === 'swing') this.swing.down(e.clientX, e.clientY, e.timeStamp);
       else {
         this.drag = { x: e.clientX, y: e.clientY };
         // The survey camera holds still while the target is being placed, so the ring stays under the pointer.
-        if (this.state === 'aim' && this.survey) { this.surveyAnchor ??= this.camAim.clone(); this.dragTo(e.clientX, e.clientY); }
+        if (this.state === 'aim' && this.survey) {
+          this.surveyAnchor ??= this.camAim.clone();
+          if (e.pointerType === 'touch') this.pending = { x: e.clientX, y: e.clientY };
+          else { this.dragTo(e.clientX, e.clientY); this.surveyPlaced = true; }
+        }
       }
     });
     canvas.addEventListener('pointermove', (e) => {
@@ -200,6 +215,14 @@ export class Game {
       }
       if (canvas.style.cursor) canvas.style.cursor = '';
       if (this.paused) return;
+      if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.pinch && this.pointers.size >= 2) {
+        const k = this.pinch.d0 / Math.max(10, this.pinchGap());
+        if (this.state === 'aim') this.zoom = clamp(this.pinch.z0 * k, 0.3, 3);
+        else this.orbit.zoom = clamp(this.pinch.z0 * k, 0.35, 3);
+        return;
+      }
+      if (this.multi) return;
       if (this.state === 'swing') { this.swing.move(e.clientX, e.clientY, e.timeStamp); return; }
       if (!this.drag) return;
       const dx = e.clientX - this.drag.x, dy = e.clientY - this.drag.y;
@@ -211,7 +234,14 @@ export class Game {
         return;
       }
       if (this.state !== 'aim') return;
-      if (this.survey) { this.dragTo(e.clientX, e.clientY); return; }
+      if (this.survey) {
+        if (this.pending) {
+          if (Math.hypot(e.clientX - this.pending.x, e.clientY - this.pending.y) < 5) return;
+          this.pending = null;
+        }
+        this.dragTo(e.clientX, e.clientY); this.surveyPlaced = true;
+        return;
+      }
       // Sideways turns the aim; up and down moves the target further or closer within the club's range.
       const fine = e.shiftKey ? 0.2 : 1;
       this.shot.aim += dx * 0.0022 * fine * (this.shot.type === 'putt' ? 0.55 : 1);
@@ -219,6 +249,7 @@ export class Game {
       this.replan();
     });
     const end = (e: PointerEvent) => {
+      this.pointers.delete(e.pointerId);
       if (this.mapDrag && e.pointerId === this.mapDrag.id) {
         const d = this.mapDrag; this.mapDrag = null;
         if (!d.moved && this.ui.choosingPlanet && e.type === 'pointerup') {
@@ -228,7 +259,17 @@ export class Game {
         this.world.map.releaseSpin();
         return;
       }
-      this.drag = null; if (this.state === 'swing') this.swing.up();
+      this.drag = null;
+      if (this.pointers.size < 2) this.pinch = null;
+      if (this.pointers.size === 0) {
+        if (this.state === 'aim' && this.survey && !this.multi && this.pending && e.type === 'pointerup') { this.dragTo(this.pending.x, this.pending.y); this.surveyPlaced = true; }
+        this.pending = null;
+        // The target has been moved: glide the survey camera over to it.
+        if (this.surveyPlaced && this.state === 'aim' && this.survey) { this.surveyAnchor = null; this.survey = 1; }
+        this.surveyPlaced = false;
+        this.multi = false;
+      }
+      if (this.state === 'swing') this.swing.up();
     };
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
@@ -256,7 +297,7 @@ export class Game {
       else if (this.paused) this.setPaused(false);
       else if (this.state === 'swing') this.backOff();
       else if (this.state === 'aim' && this.survey) this.survey = 0;
-      else if (['aim', 'fly', 'flight', 'intro', 'race', 'settle'].includes(this.state)) this.setPaused(true);
+      else if (['aim', 'flight', 'intro', 'settle'].includes(this.state)) this.setPaused(true);
       return;
     }
     // Menus use normal keyboard navigation.
@@ -266,17 +307,7 @@ export class Game {
     this.keys.add(e.code);
     if (this.state === 'intro' && (e.code === 'Space' || e.code === 'Enter')) { this.toAim(); return; }
     if (this.state === 'swing' && e.code === 'Space') { this.swing.press(); return; }
-    if (this.state === 'race') {
-      if (e.code === 'KeyT') this.skipRace();
-      else if (e.code === 'KeyF') this.fire();
-      return;
-    }
     if (e.code === 'KeyM') { this.mulligan(); return; }
-    if (this.state === 'fly') {
-      if (e.code === 'KeyF' && this.gun) { this.fireGun(); return; }
-      if (e.code === 'KeyT' || (e.code === 'KeyE' && this.atBall())) this.toAim();
-      return;
-    }
     if (this.state !== 'aim') return;
     switch (e.code) {
       case 'Space': case 'Enter': this.address(); break;
@@ -285,7 +316,6 @@ export class Game {
       case 'Tab': { const i = this.types.indexOf(this.shot.type); this.setType(this.types[(i + (e.shiftKey ? this.types.length - 1 : 1)) % this.types.length]); break; }
       case 'KeyR': this.shot.spin = this.shot.shape = 0; this.dirty = true; break;
       case 'KeyV': this.cycleSurvey(); break;
-      case 'KeyB': this.board(); break;
       case 'KeyG': this.useGlimpse(); break;
       default: if (/^Digit[1-8]$/.test(e.code)) { const id = this.types[+e.code[5] - 1]; if (id) this.setType(id); }
     }
@@ -310,16 +340,11 @@ export class Game {
   // Round flow
 
   /** boss: play the planet's boss on its own, with the course's host looking on. */
-  /** After a shot, jump straight to the ball instead of flying the ship there. Always on touch screens. */
-  private get autoFly() { return touch || save.settings.flight !== 'manual'; }
-
   private async start(courseId: string, golferId: string, boss = false) {
     this.mode = boss ? 'boss' : 'course';
     const c = course(courseId);
     this.round = new Round(c, planet(c.planet), [golfer(golferId)], boss ? [bossFor(c.planet).hole] : undefined);
     this.round.gimme = save.settings.gimmes ? GIMME : 0;
-    this.glimpse.bank = 0;
-    this.signal = 0;
     await this.load(true);
   }
 
@@ -334,8 +359,6 @@ export class Game {
     if (rec?.status === 'playing') for (const i of rec.log) { if (r.player.done) break; r.play(i); }
     this.round = r;
     this.dailyGlimpses = rec?.glimpses ?? 0;
-    this.glimpse.bank = 0;
-    this.signal = 0;
     await this.load(true);
   }
 
@@ -347,8 +370,6 @@ export class Game {
     this.dailyKey = k;
     this.round = new Round(ch.course, ch.planet, [golfer(save.daily[k]?.golfer ?? save.golfer)], [ch.hole]);
     this.round.gimme = save.settings.gimmes ? GIMME : 0;
-    this.glimpse.bank = 0;
-    this.signal = 0;
     await this.load(true);
   }
 
@@ -363,16 +384,10 @@ export class Game {
     this.ui.hush();
     this.audio.warp();
     this.ui.transit(r.def.name, r.boss ? `${r.planet.name}. Boss battle, par ${r.def.par}` : this.mode === 'daily' || this.mode === 'practice' ? `${this.dailyLabel}. ${r.planet.name} · ${r.course.name}, hole ${r.course.holes.indexOf(r.def) + 1}` : `${r.planet.name}. ${r.course.name}, hole ${r.hole + 1} of ${r.holes.length}`);
-    this.gun?.dispose();
-    this.gun = null;
     const t0 = performance.now(), span = far ? 900 : 500;
     await this.tween(span, (k) => { w.warp = k; });
     try {
       await w.loadHole(r.field, r.def.look ?? r.course.id, r.player.golfer, r.course.host, r.boss ? bossFor(r.planet.id) : undefined);
-      if (r.boss) {
-        this.gun = new Gunnery(r.planet.scale, 30 + 16 * r.planet.scale, bossFor(r.planet.id).coreCol, (x, z) => w.surface(x, z));
-        w.scene.add(this.gun.group);
-      }
     } catch (e) {
       console.error(e);
       this.ui.toast('This hole failed to load', 'Try a lower graphics setting', 6000);
@@ -389,27 +404,24 @@ export class Game {
     this.swing.wide = r.player.golfer.id === 'wren' ? 1.25 : 1;
     const b = r.field.tee;
     w.setBall(b.x, b.y + 0.0213, b.z);
-    w.ship.park(-7, w.surface(-7, 6) + 1.6, 6, -0.5);
     w.trail.clear();
     w.setRead(0);
     w.setTarget(0, 0, 1, 0);
     this.glimpse.free = 1;
     this.glimpse.on = false;
     this.mullUsed = false;
-    this.lastSetup = null;
+    this.setups = [];
     this.setup();
     this.ui.transit('', '');
-    const leg = RUNS[r.course.id]?.legs[r.hole - 1];
     if (this.mode === 'daily' || this.mode === 'practice') {
-      // Straight to the ball: no flyover, no race. A resumed daily picks up where its log left off.
+      // Straight to the ball: no flyover. A resumed daily picks up where its log left off.
       const p = r.player.pos;
       if (r.player.strokes) w.setBall(p.x, r.field.height(p.x, p.z) + 0.0213, p.z);
       const last = r.log[r.log.length - 1];
       if (last) this.clock = last.input.clock + 1;
       this.toAim();
       if (!this.ui.modalOpen) this.ui.say(r.course.host.name, r.def.intro, 6000);
-    } else if (!far && leg && save.settings.transit === 'race' && !touch) this.beginRace(leg);
-    else {
+    } else {
       this.state = 'intro';
       this.t = 0;
       this.introCam(0);
@@ -419,101 +431,12 @@ export class Game {
     void this.tween(700, (k) => { w.warp = 1 - k; });
   }
 
-  // The run between holes
-
-  private beginRace(leg: Leg) {
-    const r = this.round!, w = this.world, h = r.course.host;
-    this.race = new Race(r.field, (x, z) => w.surface(x, z), h.accent, h.coat, w.look.glow);
-    w.scene.add(this.race.group);
-    const st = this.race.start;
-    w.ship.park(st.p.x, st.p.y, st.p.z, st.yaw);
-    this.camDir.set(-Math.sin(st.yaw), 0, -Math.cos(st.yaw));
-    if (w.host) w.host.root.visible = false;
-    if (w.golfer) w.golfer.root.visible = false;
-    this.leg = leg;
-    this.raceOver = 0;
-    this.state = 'race';
-    this.t = 0;
-    this.ui.mode('race');
-    this.ui.prompt('');
-    this.ui.say(h.name, leg.before, 9000);
-  }
-
-  private fire() {
-    if (this.state === 'race' && this.race?.fire(this.world.ship)) this.audio.zap(true);
-  }
-
-  private raceStep(dt: number) {
-    const race = this.race!, w = this.world, s = w.ship, r = this.round!, run = RUNS[r.course.id];
-    const k = (c: string) => (this.keys.has(c) ? 1 : 0);
-    const inp = race.input({
-      fwd: Math.max(k('KeyW'), k('ArrowUp')) - Math.max(k('KeyS'), k('ArrowDown')), turn: Math.max(k('KeyD'), k('ArrowRight')) - Math.max(k('KeyA'), k('ArrowLeft')),
-      lift: k('Space') - k('KeyC'), boost: !!(k('ShiftLeft') || k('ShiftRight')),
-    }, dt);
-    s.fly(dt, inp, race.top, (x, z) => w.surface(x, z));
-    for (const e of race.update(dt, this.clock, s) as RaceEvent[]) {
-      switch (e) {
-        case 'count': this.audio.tick(); this.ui.toast(String(Math.ceil(-race.time)), '', 700); break;
-        case 'go': this.audio.tick(true); this.ui.toast('Go', '', 700); break;
-        case 'gate': this.audio.chime(); break;
-        case 'miss': this.ui.toast('Missed gate', 'Two seconds added', 1000); break;
-        case 'crash': this.audio.clang(40); this.ui.toast('Hit', 'Speed lost', 700); break;
-        case 'shatter': this.audio.splash(true); break;
-        case 'enemyFire': this.audio.zap(false); break;
-        case 'stunRival': this.audio.well(); this.ui.toast(`${r.course.host.name} stunned`, '', 900); break;
-        case 'stunned': this.audio.clang(25); this.ui.toast('Stunned', '', 800); break;
-        case 'finish': this.endRace(); break;
-      }
-    }
-    this.chaseCam(dt, race.top);
-    const st = race.standing;
-    const gap = st.gap < 3 ? 'Level' : `${st.ahead ? 'Leading' : 'Behind'} by ${dist(st.gap)}`;
-    this.ui.race(race.finished ? (race.finished.won ? 'You win' : `${r.course.host.name} wins`) : race.time < 0 ? (race.time < -3 ? 'Get ready' : String(Math.ceil(-race.time))) : gap,
-      `Gate ${st.gate} of ${st.gates}${race.penalty ? `, +${race.penalty} s` : ''}`, race.energy,
-      `${run.weapon}: F or click. Boost: Shift. Climb: Space. Break the ${run.obstacle}. T skips the run`);
-    if (race.finished) {
-      this.raceOver += dt;
-      if (this.raceOver > 2.6) this.toTee();
-    }
-  }
-
-  private endRace() {
-    const race = this.race!, f = race.finished!, h = this.round!.course.host;
-    const times = `${f.mine.toFixed(1)} s against ${f.theirs.toFixed(1)} s`;
-    if (f.won) { this.glimpse.bank++; this.audio.holed(); this.ui.toast('You win the run', `${times}. One Glimpse banked`, 3400); }
-    else this.ui.toast(`${h.name} wins the run`, times, 3000);
-    this.ui.say(h.name, f.won ? this.leg!.win : this.leg!.lose, 6500);
-  }
-
-  private skipRace() {
-    if (this.state !== 'race') return;
-    this.ui.hush();
-    this.toTee();
-  }
-
   // The boss
 
   private get bossDef() { return this.round?.boss ? bossFor(this.round.planet.id) : null; }
-  private bossLine(kind: 'crack' | 'broken' | 'hit') { const l = this.bossDef!.lines[kind]; return l[Math.floor(Math.random() * l.length)]; }
+  private bossLine(kind: 'broken') { const l = this.bossDef!.lines[kind]; return l[Math.floor(Math.random() * l.length)]; }
 
-  private fireGun() {
-    const r = this.round, w = this.world;
-    if (!r || !this.gun || !w.boss || this.state !== 'fly') return;
-    if (this.gun.fire(w.ship, w.boss.targets(this.clock, r.hp))) this.audio.zap(true);
-  }
-
-  /** The gun reached a core: the rules decide whether it counts. */
-  private gunHit(core: number) {
-    const r = this.round!, b = this.bossDef!, res = r.crack(core);
-    if (res === null) { this.ui.toast('It reseals', `The gun can crack each ${b.core[0]} once per stroke`, 1500); this.audio.clang(10); return; }
-    this.audio.well();
-    if (res === 'cracked') {
-      this.ui.toast(`${b.core[0][0].toUpperCase()}${b.core[0].slice(1)} cracked`, `${r.hp[core]} more ${r.hp[core] === 1 ? 'hit' : 'hits'}, or one ball`, 1600);
-      if (Math.random() < 0.5) this.ui.say(b.name, this.bossLine('crack'), 2600);
-    } else this.bossBroke([core]);
-  }
-
-  /** Cores broke, by ball or gun: the hole moves on a phase. */
+  /** Cores broke: the hole moves on a phase. */
   private bossBroke(cores: number[], at?: { x: number; z: number }) {
     const r = this.round!, b = this.bossDef!, w = this.world, f = r.field;
     for (const i of cores) { const p = at ?? f.coreAt(i, this.clock, { x: 0, y: 0, z: 0 }); w.pulse(p.x, p.z, 1.6); }
@@ -530,22 +453,6 @@ export class Game {
     }
   }
 
-  /** Ends the run: the host is waiting at the tee, as on an ordinary arrival. */
-  private toTee() {
-    const w = this.world, r = this.round!, hole = r.hole;
-    this.race?.dispose();
-    this.race = null;
-    w.ship.park(-7, w.surface(-7, 6) + 1.6, 6, -0.5);
-    if (w.host) w.host.root.visible = true;
-    this.state = 'intro';
-    this.t = 8.5;
-    this.ui.mode('none');
-    this.ui.prompt(key('Space', 'Step up to the ball') + tap('Tap to step up to the ball'));
-    const said = !!this.leg && this.raceOver > 0;
-    setTimeout(() => { if (this.round === r && r.hole === hole && this.state === 'intro') this.ui.say(r.course.host.name, r.def.intro, 0); }, said ? 5200 : 300);
-    this.leg = null;
-  }
-
   private tween(ms: number, f: (k: number) => void): Promise<void> {
     return new Promise((done) => {
       const t0 = performance.now();
@@ -558,10 +465,9 @@ export class Game {
     });
   }
 
-  private toAim(keep = false) {
+  /** keep: take the aim back from the stroke before (a mulligan). glide: ease the camera in rather than cutting. */
+  private toAim(keep = false, glide = false) {
     if (!this.round) return;
-    this.motes?.dispose();
-    this.motes = null;
     this.state = 'aim';
     this.t = 0;
     this.survey = 0;
@@ -570,12 +476,10 @@ export class Game {
     this.drag = null;
     if (!keep) this.ui.hush();
     this.ui.prompt('');
-    if (keep && this.lastSetup) { this.shot = { ...this.lastSetup.shot }; this.planDist = this.lastSetup.planDist; this.replan(); } else this.setup();
+    const back = keep ? this.setups[this.setups.length - 1] : undefined;
+    if (back) { this.shot = { ...back.shot }; this.planDist = back.planDist; this.replan(); } else this.setup();
     this.placeGolfer();
-    const p = this.round.player.pos, r = V(Math.cos(this.shot.aim), 0, Math.sin(this.shot.aim));
-    const sx = p.x - r.x * 7 - Math.sin(this.shot.aim) * 5, sz = p.z - r.z * 7 + Math.cos(this.shot.aim) * 5;
-    this.world.ship.park(sx, this.world.surface(sx, sz) + 1.6, sz, -this.shot.aim + 0.35);
-    this.aimCam(1, true);
+    this.aimCam(1, !glide);
     this.ui.mode('aim');
     if (!save.seenHelp) { save.seenHelp = true; persist(); this.ui.controls(); }
   }
@@ -668,15 +572,14 @@ export class Game {
     return null;
   }
 
-  private get glimpses() { return this.glimpse.free + this.glimpse.bank; }
+  private get glimpses() { return this.glimpse.free; }
 
   /** Shows where a perfect strike with this setup comes to rest, for this stroke only. */
   private useGlimpse() {
     if (this.state !== 'aim' || this.glimpse.on) return;
     if (save.settings.assist === 'full') { this.ui.toast('Full preview is on', 'Every shot already shows where it stops', 1800); return; }
     if (this.glimpse.free) this.glimpse.free--;
-    else if (this.glimpse.bank) this.glimpse.bank--;
-    else { this.ui.toast('No Glimpse left', 'Collect signal in flight or win a run between holes', 2200); return; }
+    else { this.ui.toast('No Glimpse left', 'One per hole', 2200); return; }
     this.glimpse.on = true;
     this.audio.chime();
     if (this.mode === 'daily') {
@@ -689,31 +592,66 @@ export class Game {
     this.dirty = true;
   }
 
+  /** Practice has unlimited mulligans; the daily has none; free play follows the setting. */
   private canMulligan() {
-    const m = save.settings.mulligans, r = this.round;
-    if (this.mode === 'daily') return false;
-    if (!r || m === 'off' || (m === 'hole' && this.mullUsed) || !r.canUndo || !this.lastSetup) return false;
+    const r = this.round;
+    if (!r || this.mode === 'daily' || !r.canUndo || !this.setups.length) return false;
+    if (this.mode !== 'practice') {
+      const m = save.settings.mulligans;
+      if (m === 'off' || (m === 'hole' && this.mullUsed)) return false;
+    }
     if (this.outcome?.finished && this.state !== 'aim') return false;
-    return ['aim', 'flight', 'settle', 'fly'].includes(this.state);
+    return ['aim', 'flight', 'settle'].includes(this.state);
   }
 
-  /** Takes the last stroke back, setup and all. */
+  /** Takes the last stroke back, setup and all. In practice it can be repeated back to the tee. */
   private mulligan() {
     if (!this.canMulligan()) return;
     const r = this.round!, w = this.world;
     const phase = r.field.phase;
     this.shownHp = null;
-    r.undo();
-    if (r.field.phase !== phase) this.world.rebuildHazards();
+    this.rewind(r);
+    if (r.field.phase !== phase) w.rebuildHazards();
     this.mullUsed = true;
+    this.audio.warp();
+    const practice = this.mode === 'practice';
+    this.ui.toast('Mulligan', practice ? 'That one never happened' : save.settings.mulligans === 'hole' ? 'That one never happened. No more on this hole' : 'That one never happened', 1800);
+    this.toAim(true);
+    this.setups.pop();
+  }
+
+  /** Undoes one stroke in the rules and puts the ball back where it was. */
+  private rewind(r: Round) {
+    const w = this.world;
+    r.undo();
     this.outcome = null;
     this.events = [];
     w.trail.clear();
     const p = r.player.pos;
     w.setBall(p.x, r.field.height(p.x, p.z) + 0.0213, p.z);
+  }
+
+  /** Practice only: back to stroke one on the tee, as if the hole had just loaded. */
+  private restartHole() {
+    const r = this.round;
+    if (!r || this.mode !== 'practice' || !['aim', 'flight', 'settle', 'done'].includes(this.state) || this.state === 'done' && !r.canUndo && !r.holeDone) return;
+    if (this.paused) this.setPaused(false);
+    this.ui.closeModal();
+    const w = this.world, phase = r.field.phase;
+    this.shownHp = null;
+    while (r.canUndo) this.rewind(r);
+    if (r.field.phase !== phase) w.rebuildHazards();
+    this.setups = [];
+    this.mullUsed = false;
+    this.glimpse.free = 1;
+    this.glimpse.on = false;
+    this.clock = 0;
+    w.setRead(0);
+    w.setTarget(0, 0, 1, 0);
+    this.ui.clear();
     this.audio.warp();
-    this.ui.toast('Mulligan', save.settings.mulligans === 'hole' ? 'That one never happened. No more on this hole' : 'That one never happened', 1800);
-    this.toAim(true);
+    this.ui.toast('Hole restarted', 'Back on the tee', 1600);
+    this.toAim(false);
   }
 
   private stepClub(step: number) {
@@ -743,33 +681,6 @@ export class Game {
 
   private cycleSurvey() { if (this.state === 'aim') { this.survey = (this.survey + 1) % 3; this.surveyAnchor = null; this.audio.tick(); } }
 
-  private board() {
-    if (this.state !== 'aim') return;
-    this.startFlight(false);
-  }
-
-  private startFlight(signal: boolean) {
-    this.state = 'fly';
-    this.t = 0;
-    this.ui.mode('fly');
-    this.world.preview.clear();
-    this.world.setTarget(0, 0, 1, 0);
-    // Reading the green from the air is part of the point of flying.
-    this.world.setRead(1);
-    if (this.world.golfer) this.world.golfer.root.visible = false;
-    const s = this.world.ship, r = this.round!, p = r.player.pos;
-    s.yaw = Math.atan2(-(p.x - s.root.position.x), -(p.z - s.root.position.z));
-    this.camDir.set(-Math.sin(s.yaw), 0, -Math.cos(s.yaw));
-    this.motes?.dispose();
-    this.motes = null;
-    if (signal) {
-      const w = this.world;
-      this.motes = new Motes(s.root.position, p, (x, z) => w.surface(x, z), r.planet.scale, w.look.lamp, r.def.seed + r.player.strokes * 13);
-      w.scene.add(this.motes.group);
-    }
-  }
-  private atBall() { const p = this.round!.player.pos, s = this.world.ship.root.position; return Math.hypot(p.x - s.x, p.z - s.z) < 13; }
-
   private address() {
     if (this.state !== 'aim') return;
     this.survey = 0;
@@ -789,7 +700,7 @@ export class Game {
 
   private strike(s: Strike) {
     const r = this.round!, p = r.player;
-    this.lastSetup = { shot: { ...this.shot }, planDist: this.planDist };
+    this.setups.push({ shot: { ...this.shot }, planDist: this.planDist });
     this.glimpse.on = false;
     this.orbit = { yaw: 0, pitch: 0, zoom: 1 };
     Object.assign(this.shot, s, { clock: this.clock, shapeMode: save.settings.shape });
@@ -855,15 +766,8 @@ export class Game {
     if (o.finished) { this.finishHole(); return; }
     const y = r.field.height(p.pos.x, p.pos.z) + 0.0213;
     this.world.setBall(p.pos.x, y, p.pos.z);
-    const moved = Math.hypot(p.pos.x - this.strokeBall.x, p.pos.z - this.strokeBall.z);
-    const far = moved > 42 * r.planet.scale;
-    if (far && !this.autoFly) { this.startFlight(true); return; }
-    if (far) {
-      // Auto flight: a short warp straight to the ball, so a hole can be finished without the keyboard.
-      this.audio.warp();
-      void this.tween(520, (k) => { this.world.warp = Math.sin(k * Math.PI) * 0.45; });
-    }
-    this.toAim();
+    // Straight on to the next shot at the new lie: the camera glides in from the follow view.
+    this.toAim(false, true);
   }
 
   private finishHole() {
@@ -931,9 +835,6 @@ export class Game {
     this.mode = 'course';
     this.paused = false;
     this.swing.disarm();
-    this.race?.dispose(); this.race = null;
-    this.motes?.dispose(); this.motes = null;
-    this.gun?.dispose(); this.gun = null;
     this.ui.bossBar(null);
     this.round = null;
     this.state = 'menu';
@@ -969,7 +870,7 @@ export class Game {
     const rise = f.pin.y - f.height(p.pos.x, p.pos.z);
     const played = r.holes.slice(0, r.players[0].card.length).filter((h) => !h.boss);
     const done = played.reduce((a, _, i) => a + r.players[0].card[i], 0) - played.reduce((a, h) => a + h.par, 0);
-    const look = this.state === 'fly' ? -this.world.ship.yaw : s.aim;
+    const look = s.aim;
     this.ui.hud({
       hole: r.boss ? r.def.name : `${r.course.holes.indexOf(r.def) + 1}. ${r.def.name}`, course: r.boss ? 'Boss battle' : this.mode === 'daily' || this.mode === 'practice' ? this.dailyLabel : r.course.name, par: r.def.par, stroke: p.strokes + 1, score: played.length ? `Round ${toPar(done)}` : '',
       pin: distAuto(d), rise: Math.abs(rise) < 0.05 ? 'Level' : `${dist(Math.abs(rise), Math.abs(rise) < 10 ? 1 : 0)} ${rise > 0 ? 'up' : 'down'}`,
@@ -977,7 +878,7 @@ export class Game {
       lie: r.planet.surfaces[p.lie].label, club: s.club, clubName: putt ? 'Putter' : club(s.club).name,
       carry: this.rangeText(), types: this.types, type: s.type, spin: s.spin, shape: s.shape,
       plan: this.plan, putting: putt, note: shotType(s.type).note,
-      glimpses: save.settings.assist === 'full' ? null : this.glimpses, glimpseOn: this.glimpse.on, mulligan: this.canMulligan(),
+      glimpses: save.settings.assist === 'full' ? null : this.glimpses, glimpseOn: this.glimpse.on, mulligan: this.canMulligan(), restart: this.mode === 'practice',
     });
   }
 
@@ -1128,56 +1029,6 @@ export class Game {
     if (fr >= o.frames - 1) { w.setBall(o.end.x, o.end.y, o.end.z, o.outcome === 'rest'); this.settle(); }
   }
 
-  private flyShip(dt: number) {
-    const k = (c: string) => (this.keys.has(c) ? 1 : 0), w = this.world, s = w.ship, r = this.round!, p = r.player.pos;
-    const shaken = this.gun && this.gun.stunned > 0 ? 0.35 : 1;
-    s.fly(dt, {
-      fwd: (Math.max(k('KeyW'), k('ArrowUp')) - Math.max(k('KeyS'), k('ArrowDown'))) * shaken, turn: (Math.max(k('KeyD'), k('ArrowRight')) - Math.max(k('KeyA'), k('ArrowLeft'))) * shaken,
-      lift: k('Space') - k('KeyC'), boost: shaken === 1 && !!(k('ShiftLeft') || k('ShiftRight')),
-    }, 30 + 16 * r.planet.scale, (x, z) => w.surface(x, z));
-    if (this.gun && w.boss) {
-      for (const e of this.gun.update(dt, s, w.boss.targets(this.clock, r.hp))) {
-        if (e.kind === 'core') this.gunHit(e.core);
-        else if (e.kind === 'enemyFire') this.audio.zap(false);
-        else if (e.kind === 'stunned') { this.audio.clang(25); this.ui.toast('Hit', 'Controls shaken', 800); if (Math.random() < 0.4) this.ui.say(this.bossDef!.name, this.bossLine('hit'), 2400); }
-      }
-    }
-    const q = s.root.position, limit = r.field.oob * 2.2, bd = r.field.bounds;
-    q.x = clamp(q.x, bd.x0 - limit, bd.x1 + limit); q.z = clamp(q.z, bd.z0 - limit, bd.z1 + limit);
-    q.y = Math.min(q.y, 130 * r.planet.scale);
-    this.chaseCam(dt, 30 + 16 * r.planet.scale);
-    if (this.motes) {
-      const got = this.motes.update(dt, this.world.time, q);
-      if (got) {
-        this.signal += got;
-        this.audio.chime();
-        if (this.signal >= SIGNAL) { this.signal -= SIGNAL; this.glimpse.bank++; this.ui.toast('Glimpse charged', 'Use it with G when aiming', 2000); }
-      }
-    }
-    // The ball marks itself with the landing ring so it can be found from the air.
-    w.setTarget(p.x, p.z, 3 + Math.sin(this.t * 3) * 0.4, 1.6);
-    const away = Math.hypot(p.x - q.x, p.z - q.z);
-    const rel = Math.atan2(p.x - q.x, -(p.z - q.z)) + s.yaw, side = Math.sin(rel), ahead = Math.cos(rel) > 0.94;
-    const sig = this.motes ? `<span>Signal ${this.signal} of ${SIGNAL}</span>` : '';
-    this.ui.prompt(sig + (this.gun && !r.field.cupOpen ? key('F', 'Fire') : '') + (this.atBall() ? key('E', 'Step out') : `<span>Ball ${dist(away)} ${ahead ? 'ahead' : side > 0 ? 'to the right' : 'to the left'}</span>${key('W A S D', 'Fly')}${key('Shift', 'Boost')}`) + (this.atBall() ? '' : key('T', 'Skip to ball')) + (this.canMulligan() ? key('M', 'Mulligan') : ''));
-  }
-
-  /** Behind and above the ship, widening with speed. */
-  private chaseCam(dt: number, top: number) {
-    const w = this.world, s = w.ship, q = s.root.position;
-    const f = V(-Math.sin(s.yaw), 0, -Math.cos(s.yaw)), v = s.vel.length();
-    this.camDir.lerp(f, ease(dt, 3.2)).normalize();
-    const pos = q.clone().addScaledVector(this.camDir, -(7.6 + v * 0.035)).add(V(0, 2.7, 0));
-    pos.y = Math.max(pos.y, w.surface(pos.x, pos.z) + 1);
-    w.camera.position.lerp(pos, this.t < 0.05 ? 1 : ease(dt, 11));
-    this.camAim.copy(q).addScaledVector(f, 9).add(V(0, 0.9, 0));
-    w.camera.lookAt(this.camAim);
-    const fov = this.baseFov + clamp((v / top) * 7, 0, 16);
-    w.camera.fov = lerp(w.camera.fov, fov, ease(dt, 3));
-    w.camera.updateProjectionMatrix();
-    w.setFocus(q.x, q.y, q.z);
-  }
-
   update(dt: number) {
     const w = this.world, r = this.round;
     if (this.paused) dt = 0;
@@ -1189,9 +1040,8 @@ export class Game {
       if (this.state !== 'flight') w.setLiquid(r.field.liquid, dt);
       if (this.state !== 'flight') w.trip = lerp(w.trip, 0, ease(dt, 1));
       const base = this.baseFov;
-      if (this.state !== 'fly' && this.state !== 'race' && w.camera.fov !== base) { w.camera.fov = Math.abs(w.camera.fov - base) < 0.05 ? base : lerp(w.camera.fov, base, ease(dt, 6)); w.camera.updateProjectionMatrix(); }
+      if (w.camera.fov !== base) { w.camera.fov = Math.abs(w.camera.fov - base) < 0.05 ? base : lerp(w.camera.fov, base, ease(dt, 6)); w.camera.updateProjectionMatrix(); }
       switch (this.state) {
-        case 'race': this.raceStep(dt); break;
         case 'intro': this.introCam(dt); w.golfer?.pose(0); break;
         case 'aim': {
           this.aimKeys(dt);
@@ -1235,7 +1085,6 @@ export class Game {
           w.trail.mat.uniforms.uOpacity.value *= 1 - ease(dt, 0.9);
           if (this.t > (this.outcome!.result.outcome === 'holed' ? 2.6 : this.outcome!.penalty ? 2.4 : 1.7)) this.afterSettle();
           break;
-        case 'fly': this.refreshWhileFlying(dt); this.flyShip(dt); break;
         case 'done': {
           const pin = r.field.pin, a = this.t * 0.07, s = r.planet.scale;
           const to = V(pin.x + Math.sin(a) * 15 * s, 0, pin.z + Math.cos(a) * 15 * s);
@@ -1250,15 +1099,15 @@ export class Game {
     }
     if (r?.boss && w.boss) {
       w.coreClock = this.state === 'flight' ? this.shot.clock + this.playT : this.clock;
- const hp = this.shownHp ?? r.hp;
+      const hp = this.shownHp ?? r.hp;
       w.bossHp = hp;
       const b = this.bossDef!, broken = hp.filter((h) => h <= 0).length;
-      this.ui.bossBar(['aim', 'swing', 'flight', 'settle', 'fly'].includes(this.state) ? b.name : null, hp, r.boss.hp,
-        broken === hp.length ? 'The green is open. Hole out' : `${broken} of 3 ${b.core[1]} broken. A ball breaks one; the gun cracks one per stroke`);
+      this.ui.bossBar(['aim', 'swing', 'flight', 'settle'].includes(this.state) ? b.name : null, hp, r.boss.hp,
+        broken === hp.length ? 'The green is open. Hole out' : `${broken} of 3 ${b.core[1]} broken. Hit a ball into each one`);
     } else this.ui.bossBar(null);
     const sp = dt > 0 ? Math.min(120, this.lastCam.distanceTo(w.camera.position) / dt) : 0;
     this.lastCam.copy(w.camera.position);
-    this.audio.update(r && !w.showMap ? r.field.wind.speed : 0, w.showMap ? 0 : sp, w.ship.thrust, (this.state === 'fly' || this.state === 'race') && !this.paused);
+    this.audio.update(r && !w.showMap ? r.field.wind.speed : 0, w.showMap ? 0 : sp);
     w.render(dt, this.clock);
     this.watchSpeed(dt);
   }
@@ -1269,12 +1118,9 @@ export class Game {
     return a >= 1 ? 48 : Math.min(72, (2 * Math.atan(Math.tan(24 * DEG) * 0.62 / a)) / DEG);
   }
 
-  private hudAge = 0;
-  private refreshWhileFlying(dt: number) { this.hudAge += dt; if (this.hudAge > 0.15) { this.hudAge = 0; this.refreshHud(); } }
-
   /** Suggest a lower setting once if the machine is clearly struggling. */
   private watchSpeed(dt: number) {
-    if (this.slowFrames < 0 || dt === 0 || document.hidden || !['aim', 'fly', 'race'].includes(this.state)) return;
+    if (this.slowFrames < 0 || dt === 0 || document.hidden || this.state !== 'aim') return;
     this.slowFrames = dt > 1 / 28 ? this.slowFrames + 1 : Math.max(0, this.slowFrames - 2);
     if (this.slowFrames > 150 && save.settings.quality !== 'low') { this.slowFrames = -1; this.ui.toast('Running slowly', 'Lower Graphics in Settings for smoother play', 5000); }
   }

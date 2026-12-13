@@ -11,7 +11,6 @@ import { applyLook, glow, LOOKS, makeLiquid, makeSky, NOISE_GLSL, std, U, type L
 import { Figure } from './figure';
 import { Props } from './props';
 import { Ribbon } from './ribbon';
-import { Ship } from './ship';
 import { StarMap } from './starmap';
 import { Slicer, Terrain, terrainUniforms } from './terrain';
 import { PerfHud, Scaler } from './perf';
@@ -116,14 +115,13 @@ export class World {
   readonly renderer: THREE.WebGLRenderer;
   readonly camera = new THREE.PerspectiveCamera(48, 1, 0.1, 9000);
   readonly scene = new THREE.Scene();
-  readonly ship = new Ship();
   readonly map: StarMap;
   readonly trail = new Ribbon(5000, '#d9fff0', 2.2, false);
   readonly preview = new Ribbon(700, '#7dffc0', 1.7, true);
   golfer: Figure | null = null;
   host: Figure | null = null;
   boss: BossView | null = null;
-  /** Hole clock the boss cores are drawn on, and the gun hits each core can still take. Set by the game. */
+  /** Hole clock the boss cores are drawn on, and the hits each core can still take. Set by the game. */
   coreClock = 0;
   bossHp: number[] = [];
   terrain: Terrain | null = null;
@@ -183,7 +181,7 @@ export class World {
     this.sun.castShadow = true;
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.015;
-    this.scene.add(this.sky, this.hole, this.sun, this.sun.target, this.ball, this.trail.mesh, this.preview.mesh, this.ship.root, this.ballBlob);
+    this.scene.add(this.sky, this.hole, this.sun, this.sun.target, this.ball, this.trail.mesh, this.preview.mesh, this.ballBlob);
     this.map = new StarMap();
     this.map.bake(this.renderer);
     toneReady(this.scene);
@@ -350,7 +348,7 @@ export class World {
 
   /** Height of the visible ground. */
   ground(x: number, z: number): number { return this.terrain ? this.terrain.meshHeight(x, z) : 0; }
-  /** Ground or liquid, whichever is higher. Used by the ship and cameras. */
+  /** Ground or liquid, whichever is higher. Used by the cameras. */
   surface(x: number, z: number): number { return Math.max(this.ground(x, z), U.uLiquid.value); }
 
   setBall(x: number, y: number, z: number, visible = true) {
@@ -404,7 +402,6 @@ export class World {
       if (this.liquid) { this.liquid.position.set(this.camera.position.x, U.uLiquid.value, this.camera.position.z); }
       this.props?.update(dt, clock, this.time);
       this.boss?.update(dt, this.coreClock, this.time, this.bossHp);
-      this.ship.update(dt, this.time);
       this.host?.idle(this.time);
       const d = this.camera.position.distanceTo(this.ballPos);
       const r = Math.max(0.034, Math.min(1.2, d * 0.0029));
@@ -428,7 +425,7 @@ export class World {
       this.sun.target.position.set(Math.round(this.focus.x / t) * t, Math.round(this.focus.y / t) * t, Math.round(this.focus.z / t) * t);
       this.sun.position.copy(this.sun.target.position).addScaledVector(U.uSunDir.value, 420);
     }
-    if (++this.toneCheck % 60 === 0) toneReady(this.scene); // late additions, such as the boss gunnery
+    if (++this.toneCheck % 60 === 0) toneReady(this.scene); // late additions, such as boss parts
     if (this.direct && this.final.uniforms.uWarp.value <= 0.001) {
       // Straight to the default framebuffer: native MSAA, no offscreen resolve, one pass.
       this.renderer.toneMappingExposure = this.final.uniforms.uExposure.value;

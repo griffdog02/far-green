@@ -169,6 +169,22 @@ describe('house rules', () => {
     expect(r.log.length).toBe(0);
     expect(r.canUndo).toBe(false);
   });
+
+  it('takes several strokes back, one at a time, all the way to the tee', () => {
+    const c = COURSES.find((k) => k.id === 'gallery')!, r = new Round(c, planet(c.planet), [wren]);
+    const spots: { x: number; z: number }[] = [{ ...r.player.pos }];
+    for (let i = 0; i < 3; i++) { r.play(base({ club: 'D', aim: 0.3 + i * 0.1 })); spots.push({ ...r.player.pos }); }
+    expect(r.player.strokes).toBeGreaterThanOrEqual(3);
+    for (let i = 2; i >= 0; i--) {
+      expect(r.canUndo).toBe(true);
+      r.undo();
+      expect(r.player.pos).toEqual(spots[i]);
+    }
+    expect(r.canUndo).toBe(false);
+    expect(r.player.strokes).toBe(0);
+    expect(r.log.length).toBe(0);
+    expect(r.player.lie).toBe('tee');
+  });
 });
 
 /** While cores stand, aims at them across the bag, and otherwise sets up the next attempt. Once the shield is down, plays the ordinary bot. */
@@ -222,23 +238,21 @@ describe('bosses', () => {
     }, 240000);
   }
 
-  it('seals the cup until every core is broken, and the gun breaks a core in three strokes', () => {
+  it('seals the cup until every core is broken', () => {
     const b = BOSSES[1], c = COURSES.find((k) => k.planet === b.planet)!;
     const r = new Round(c, planet(b.planet), [wren], [b.hole]);
     const pin = r.field.pin;
-    expect(r.crack(0)).toBe('cracked');
-    expect(r.crack(0)).toBe(null);
-    r.play(base({ club: '9I', power: 0.3, aim: 1 }));
-    expect(r.crack(0)).toBe('cracked');
-    r.play(base({ club: '9I', power: 0.3, aim: 1 }));
-    expect(r.crack(0)).toBe('broken');
-    expect(r.field.phase).toBe(1);
+    expect(r.field.cupOpen).toBe(false);
+    expect(r.field.phase).toBe(0);
+    r.hp.fill(0);
+    r.field.setBroken(r.hp.map(() => true));
+    expect(r.field.phase).toBe(3);
     expect(r.field.liquid).toBeLessThan(r.planet.liquidLevel + b.hole.tide! * 2);
     // A putt straight at the sealed cup is turned away by the shield.
     r.player.pos = { x: pin.x, z: pin.z + 30 };
     const sealed = r.play(base({ club: 'PT', type: 'putt', aim: 0, power: 1, puttRange: 40 }));
     expect(sealed.result.outcome).not.toBe('holed');
     r.undo();
-    expect(r.field.phase).toBe(1);
+    expect(r.field.phase).toBe(3);
   });
 });

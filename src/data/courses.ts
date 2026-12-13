@@ -271,7 +271,7 @@ export const course = (id: string) => COURSES.find((c) => c.id === id)!;
 
 /**
  * One boss per planet: an optional fourth hole after a course, also playable on its own once reached. Three cores keep
- * the green sealed. A golf ball breaks a core outright; the ship's gun breaks one with three hits, one per stroke.
+ * the green sealed. A golf ball breaks a core outright.
  */
 export const BOSSES: BossDef[] = [
   {
@@ -279,10 +279,8 @@ export const BOSSES: BossDef[] = [
     blurb: 'It hung over the last green before the gallery was built. Three lenses circle it, weighing whatever comes near. While any lens is whole, the green stays sealed under glass, and the wells change their minds each time one breaks.',
     core: ['lens', 'lenses'], coreCol: '#cfe8ff',
     lines: {
-      crack: ['A hairline. Noted.', 'You have lowered the estimate.', 'That will show under magnification.'],
       broken: ['One lens fewer. The valuation stands.', 'I see less of you now. Not none.', 'You are breaking the only instruments that ever took you seriously.'],
       open: 'Then look at it yourself. The green is unsealed.',
-      hit: ['Hold still. You are being assessed.', 'Your craft is worth very little at this range.', 'Scratched. Depreciated.'],
       win: 'Final appraisal: beyond price. That is not praise. It means nobody can keep you.',
       lose: 'Kept, then. Every collection needs one piece it cannot explain.',
     },
@@ -299,7 +297,7 @@ export const BOSSES: BossDef[] = [
       ],
       wells: [{ at: [-90, 420], y: 40, r: 7, reach: 130, strength: 9 }],
       boss: {
-        hp: 3, shield: 44,
+        hp: 1, shield: 44,
         cores: [
           { at: [-14, 300], y: 13, r: 8, orbit: 24, period: 28, phase: 0 },
           { at: [26, 500], y: 14, r: 8, orbit: 28, period: 34, phase: 2.1 },
@@ -321,10 +319,8 @@ export const BOSSES: BossDef[] = [
     blurb: 'It sang the streetlights down one at a time and keeps them in its throat. While it holds them the green stays under its breath and the water climbs with every stroke. Free a light and the water steps back, but the vents breathe faster.',
     core: ['light', 'lights'], coreCol: '#ffb35c',
     lines: {
-      crack: ['Mmm.', 'The note bends.', 'Lower. You are making it hum lower.'],
       broken: ['That one was warm. Take it.', 'Fewer lights. I do not mind the dark.', 'You sound like the ones who left.'],
       open: 'Breathe, then. I will wait under the green.',
-      hit: ['Fly lower. I can hear the engine.', 'Your hull is out of tune.', 'There. Now you hum too.'],
       win: 'The street is lit again. Someone will come home to it. Not me.',
       lose: 'Stay. The water is warm once it is over your ears.',
     },
@@ -343,7 +339,7 @@ export const BOSSES: BossDef[] = [
       ],
       wind: [4, -30], tide: 0.13, rival: 6,
       boss: {
-        hp: 3, shield: 20,
+        hp: 1, shield: 20,
         cores: [
           { at: [0, 130], y: 4.2, r: 3.4, orbit: 9, period: 16, phase: 0 },
           { at: [-8, 255], y: 4.5, r: 3.4, orbit: 10, period: 13, phase: 2 },

@@ -9,9 +9,7 @@ export type Assist = 'full' | 'partial' | 'minimal';
 export interface Settings {
   swing: SwingMode; shape: ShapeMode; assist: Assist; quality: Quality; units: 'm' | 'yd';
   music: number; sfx: number; sensitivity: number; reduceFx: boolean;
-  mulligans: 'off' | 'hole' | 'on'; gimmes: boolean; transit: 'race' | 'skip';
-  /** Auto jumps to the ball after each shot. Manual flies the ship there with the keyboard. */
-  flight: 'auto' | 'manual';
+  mulligans: 'off' | 'hole' | 'on'; gimmes: boolean;
 }
 interface Save {
   settings: Settings; golfer: string;
@@ -48,7 +46,7 @@ const fresh = (): Save => ({
   settings: {
     swing: 'mouse', shape: 'execution', assist: 'partial', quality: phone ? 'low' : 'medium', units: 'm', music: 0.6, sfx: 0.8, sensitivity: 1,
     reduceFx: matchMedia('(prefers-reduced-motion: reduce)').matches,
-    mulligans: 'hole', gimmes: true, transit: 'race', flight: 'auto',
+    mulligans: 'hole', gimmes: true,
   },
   golfer: 'wren', best: {}, boss: {}, seenHelp: false,
   daily: {}, profile: { id: guestId(), name: 'Guest ' + Math.floor(1000 + Math.random() * 9000), createdAt: Date.now() }, owned: { planets: [], full: false },

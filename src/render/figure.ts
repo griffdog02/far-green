@@ -6,7 +6,7 @@ import { glow, hook } from './atmo';
 
 export interface Section { z: number; w: number; h: number; y?: number; n?: number }
 
-/** Skins a smooth hull through superellipse cross-sections along z. Used for bodies and for the ship. */
+/** Skins a smooth hull through superellipse cross-sections along z. Used for bodies. */
 export function loft(sections: Section[], around = 28): THREE.BufferGeometry {
   const pos: number[] = [], idx: number[] = [];
   for (const s of sections) for (let i = 0; i < around; i++) {

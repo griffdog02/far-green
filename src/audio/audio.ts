@@ -11,9 +11,6 @@ export class Audio {
   private noise!: AudioBuffer;
   private windGain!: GainNode;
   private windFilter!: BiquadFilterNode;
-  private engineGain!: GainNode;
-  private engineOsc: OscillatorNode[] = [];
-  private engineFilter!: BiquadFilterNode;
   private drone: { stop: () => void } | null = null;
   private root = 55;
   private dense = false;
@@ -55,12 +52,6 @@ export class Audio {
     w.connect(this.windFilter).connect(this.windGain).connect(this.sfx);
     w.start();
 
-    this.engineGain = c.createGain(); this.engineGain.gain.value = 0;
-    this.engineFilter = c.createBiquadFilter(); this.engineFilter.type = 'lowpass'; this.engineFilter.frequency.value = 220;
-    for (const [type, f] of [['sawtooth', 46], ['sawtooth', 46.7], ['sine', 92]] as const) {
-      const o = c.createOscillator(); o.type = type; o.frequency.value = f; o.connect(this.engineFilter); o.start(); this.engineOsc.push(o);
-    }
-    this.engineFilter.connect(this.engineGain).connect(this.sfx);
     this.volumes(this.vols.music, this.vols.sfx);
     if (this.wanted) this.ambience(...this.wanted);
   }
@@ -109,16 +100,13 @@ export class Audio {
     this.nextBell = t + 5;
   }
 
-  /** Called each frame. speed is the camera's pace through the air, thrust the ship's. */
-  update(wind: number, speed: number, thrust: number, flying: boolean) {
+  /** Called each frame. speed is the camera's pace through the air. */
+  update(wind: number, speed: number) {
     const c = this.ctx;
     if (!c || c.state !== 'running') return;
     const t = c.currentTime;
     this.windGain.gain.setTargetAtTime(clamp(0.012 + wind * 0.004 + speed * 0.0016, 0, 0.16), t, 0.3);
     this.windFilter.frequency.setTargetAtTime((this.dense ? 170 : 420) + speed * 11 + Math.sin(t * 0.4) * 60, t, 0.3);
-    this.engineGain.gain.setTargetAtTime(flying ? 0.07 + thrust * 0.09 : 0, t, 0.25);
-    this.engineFilter.frequency.setTargetAtTime(180 + thrust * 620, t, 0.2);
-    this.engineOsc.forEach((o, i) => o.frequency.setTargetAtTime((i === 2 ? 92 : 46 + i * 0.7) * (1 + thrust * 0.55), t, 0.3));
     if (this.drone && t > this.nextBell) {
       const scale = this.dense ? [1, 1.189, 1.335, 1.498, 1.782] : [1, 1.122, 1.414, 1.498, 1.888];
       const n = 1 + Math.floor(Math.random() * 2);
@@ -181,7 +169,6 @@ export class Audio {
     this.tone(420, 190, 0.3, 0.09, 'triangle');
     [1, 1.498, 2, 2.997].forEach((r, i) => this.bell(this.root * 8 * r, t + 0.25 + i * 0.16, 0.09, 4.5, this.sfx));
   }
-  zap(mine: boolean) { this.tone(mine ? 1500 : 700, mine ? 260 : 140, 0.09, 0.22, 'square'); this.burst(mine ? 3000 : 1400, 2, 0.08, 0.15, 'bandpass', 0.3); }
   chime() { if (!this.ctx) return; const t = this.ctx.currentTime; [2, 3].forEach((r, i) => this.bell(this.root * 8 * r, t + i * 0.07, 0.05, 1.6, this.sfx)); }
   tick(up = false) { this.tone(up ? 880 : 660, up ? 900 : 640, 0.035, 0.05, 'sine'); }
   warp() { this.tone(40, 320, 0.22, 2.6, 'sawtooth'); this.burst(200, 0.8, 0.28, 3.2, 'bandpass', 14); }

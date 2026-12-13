@@ -55,12 +55,14 @@ export interface HudState {
   note: string;
   /** Glimpses left, or null when the full preview makes them pointless. */
   glimpses: number | null; glimpseOn: boolean; mulligan: boolean;
+  /** Practice only: back to the tee. */
+  restart: boolean;
 }
 
 export interface Actions {
   planet(id: string): void; golferView(id: string, x: number): void; home(): void;
   start(course: string, golfer: string, boss: boolean): void; faceBoss(): void;
-  club(step: number): void; type(id: ShotTypeId): void; strike(spin: number, shape: number): void; address(): void; survey(): void; board(): void; glimpse(): void; mulligan(): void;
+  club(step: number): void; type(id: ShotTypeId): void; strike(spin: number, shape: number): void; address(): void; survey(): void; glimpse(): void; mulligan(): void; restart(): void;
   resume(): void; quit(): void; next(): void; settings(): void; sound(): void;
   daily(): void; practice(): void; pause(): void; back(): void;
 }
@@ -71,8 +73,6 @@ const SETTINGS: { key: keyof Settings; label: string; note: string; options?: [s
   { key: 'assist', label: 'Shot preview', note: 'Partial leaves out wind, vents, bounce and roll. Full shows the finished shot.', options: [['minimal', 'Minimal'], ['partial', 'Partial'], ['full', 'Full']] },
   { key: 'mulligans', label: 'Mulligans', note: 'Take a shot back as if it never happened.', options: [['off', 'Off'], ['hole', 'One per hole'], ['on', 'Unlimited']] },
   { key: 'gimmes', label: 'Gimmes', note: 'Balls left within 3 feet of the cup are holed for one more stroke.', options: [['true', 'On'], ['false', 'Off']] },
-  { key: 'flight', label: 'Between shots', note: 'Auto jumps to your ball after each shot. Manual lets you fly the ship there with the keyboard.', options: [['auto', 'Auto'], ['manual', 'Manual flight']] },
-  { key: 'transit', label: 'Between holes', note: 'Race the host to the next tee for a Glimpse, or go straight there.', options: [['race', 'Race'], ['skip', 'Skip']] },
   { key: 'quality', label: 'Graphics', note: 'Terrain detail changes on the next hole.', options: [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']] },
   { key: 'units', label: 'Distance', note: '', options: [['m', 'Metres'], ['yd', 'Yards']] },
   { key: 'reduceFx', label: 'Visual distortion', note: 'Reduced removes screen warping and colour shifts.', options: [['false', 'On'], ['true', 'Reduced']] },
@@ -82,17 +82,16 @@ const SETTINGS: { key: keyof Settings; label: string; note: string; options?: [s
 ];
 
 const CONTROLS: [string, [string, string][]][] = [
-  ['Aim', [['Drag', 'Move the target: sideways to aim, up and down for distance. In survey, drag it anywhere'], ['← →', 'Turn your aim. Hold Shift for fine steps'], ['↑ ↓', 'Tilt the camera'], ['Wheel, Q E', 'Change club, or putt length'], ['Ctrl + wheel', 'Zoom. In survey, the wheel alone zooms'], ['Tab, 1–8', 'Change shot type'], ['W S', 'Topspin or backspin'], ['A D', 'Draw and hook, or fade and slice'], ['Z X', 'Target distance, within the club’s range. The meter marks the power it needs'], ['R', 'Centre the strike'], ['V', 'Survey the landing area, then the pin'], ['G', 'Glimpse: see where a perfect strike comes to rest. One per hole, more from signal and races'], ['M', 'Mulligan, if allowed in Settings'], ['Space', 'Address the ball']]],
+  ['Aim', [['Drag', 'Move the target: sideways to aim, up and down for distance. In survey, drag it anywhere'], ['← →', 'Turn your aim. Hold Shift for fine steps'], ['↑ ↓', 'Tilt the camera'], ['Wheel, Q E', 'Change club, or putt length'], ['Ctrl + wheel', 'Zoom. In survey, the wheel alone zooms'], ['Tab, 1–8', 'Change shot type'], ['W S', 'Topspin or backspin'], ['A D', 'Draw and hook, or fade and slice'], ['Z X', 'Target distance, within the club’s range. The meter marks the power it needs'], ['R', 'Centre the strike'], ['V', 'Survey the landing area, then the pin'], ['G', 'Glimpse: see where a perfect strike comes to rest. One per hole'], ['M', 'Mulligan, if allowed in Settings. Unlimited in practice'], ['Space', 'Address the ball']]],
   ['Mouse swing', [['Hold left button', 'Start the swing'], ['Pull down', 'Backswing. Further is more power'], ['Push up', 'Swing through the line, quick and straight'], ['Release early', 'Back off without hitting']]],
   ['Hold and release', [['Hold Space or left button', 'Charge power'], ['Release', 'Set power'], ['Press again', 'Strike as the ring meets the ball']]],
-  ['Ship', [['W S', 'Thrust and brake'], ['A D', 'Turn'], ['Space, C', 'Climb and descend'], ['Shift', 'Boost'], ['E', 'Step out at your ball'], ['T', 'Go straight to your ball, or skip a race'], ['B', 'Board the ship while aiming'], ['Fly through motes', 'Six signal motes charge a Glimpse'], ['F, left button', 'Fire, in a race or at a boss. On a boss hole the gun cracks each core once per stroke']]],
   ['Any time', [['Hold F', 'Speed up the ball in flight'], ['Drag, wheel', 'Turn and zoom the camera while the ball flies'], ['Esc', 'Back, or pause']]],
 ];
 
 const CONTROLS_TOUCH: [string, [string, string][]][] = [
-  ['Aim', [['Drag', 'Sideways to aim, up and down to move the target closer or further'], ['− and +', 'Change club, or putt length'], ['Shot types', 'Tap one above the club'], ['Strike pad', 'Drag the dot for topspin, backspin, draw or fade. Double-tap to centre'], ['Survey', 'See the landing area, then the pin. Drag to place the target anywhere'], ['Glimpse', 'See where a perfect strike comes to rest. One per hole']]],
+  ['Aim', [['Drag', 'Sideways to aim, up and down to move the target closer or further'], ['− and +', 'Change club, or putt length'], ['Shot types', 'Tap one above the club'], ['Strike pad', 'Drag the dot for topspin, backspin, draw or fade. Double-tap to centre'], ['Survey', 'See the landing area, then the pin. Drag to place the target anywhere, then pinch to zoom'], ['Glimpse', 'See where a perfect strike comes to rest. One per hole']]],
   ['Swing', [['Address ball', 'Step up and get set'], ['Touch and hold', 'Anywhere on the screen to start the swing'], ['Pull down', 'Backswing. Further is more power'], ['Push up', 'Swing through the line, quick and straight'], ['Back', 'Step away without hitting']]],
-  ['Between shots', [['Automatic', 'Once the ball stops you jump straight to it'], ['Drag', 'Look around while the ball flies'], ['Pause', 'The button at the top right']]],
+  ['Between shots', [['Straight on', 'Once the ball stops you are at it, ready for the next shot'], ['Drag', 'Look around while the ball flies'], ['Pause', 'The button at the top right']]],
 ];
 
 export class UI {
@@ -162,7 +161,7 @@ export class UI {
       case 'type': this.act.type(v as ShotTypeId); break;
       case 'address': this.act.address(); break;
       case 'survey': this.act.survey(); break;
-      case 'board': this.act.board(); break;
+      case 'restart': this.act.restart(); break;
       case 'glimpse': this.act.glimpse(); break;
       case 'mulligan': this.act.mulligan(); break;
       case 'set': {
@@ -306,7 +305,7 @@ export class UI {
   settings() {
     const s = save.settings as unknown as Record<string, unknown>;
     const scroll = $('.sheet')?.scrollTop ?? 0;
-    this.modal(`<h2>Settings</h2>${SETTINGS.filter((o) => !(touch && (o.key === 'flight' || o.key === 'transit' || o.key === 'sensitivity'))).map((o) => `
+    this.modal(`<h2>Settings</h2>${SETTINGS.filter((o) => !(touch && o.key === 'sensitivity')).map((o) => `
       <div class="row"><div><strong>${o.label}</strong>${o.note ? `<p>${o.note}</p>` : ''}</div>
       ${o.options
         ? `<div class="seg" role="group" aria-label="${o.label}">${o.options.map(([v, l]) => `<button data-do="set" data-v="${o.key}=${v}" aria-pressed="${String(s[o.key]) === v}">${l}</button>`).join('')}</div>`
@@ -323,7 +322,7 @@ export class UI {
   pause(mode = 'course') {
     const leave = mode === 'daily' ? 'Leave. Progress is saved' : mode === 'practice' ? 'End practice' : 'Abandon round';
     this.show(`<div class="center"><h2>Paused</h2><nav>
-      <button class="main go" data-do="resume">Resume</button><button data-do="controls">Controls</button>
+      <button class="main go" data-do="resume">Resume</button>${mode === 'practice' ? '<button data-do="restart">Restart hole</button>' : ''}<button data-do="controls">Controls</button>
       <button data-do="settings">Settings</button><button data-do="quit">${leave}</button></nav></div>`, 'pause-screen');
   }
 
@@ -360,7 +359,7 @@ export class UI {
       <button class="main go" data-do="quit">Return to orbit</button></div>`, 'hole-screen');
   }
 
-  /** The boss's cores: gun hits left on each, as pips. null hides the bar. */
+  /** The boss's cores: hits left on each, as pips. null hides the bar. */
   bossBar(name: string | null, hp: number[] = [], max = 3, note = '') {
     const el = $('#bossbar');
     el.hidden = name === null;
@@ -394,14 +393,7 @@ export class UI {
   prompt(html: string) { const p = $('#prompt'); if (p.innerHTML !== html) p.innerHTML = html; }
 
   /** Which parts of the HUD are showing. */
-  mode(m: 'none' | 'aim' | 'swing' | 'watch' | 'fly' | 'race') { $('#hud').dataset.mode = m; }
-
-  race(pos: string, gate: string, boost: number, note: string) {
-    $('#r-pos').textContent = pos;
-    $('#r-gate').textContent = gate;
-    $('#r-boost').style.transform = `scaleX(${boost})`;
-    $('#r-note').textContent = note;
-  }
+  mode(m: 'none' | 'aim' | 'swing' | 'watch') { $('#hud').dataset.mode = m; }
 
   hud(h: HudState) {
     $('#h-hole').textContent = h.hole;
@@ -434,6 +426,7 @@ export class UI {
     g.setAttribute('aria-pressed', String(h.glimpseOn));
     $('#h-glimpse').textContent = h.glimpseOn ? 'on' : String(h.glimpses ?? 0);
     $('#b-mull').hidden = !h.mulligan;
+    $('#b-restart').hidden = !h.restart;
   }
   plan(p: number | null) { const m = $('#plan'); m.hidden = p === null; if (p !== null) m.style.left = `${(p / 1.08) * 100}%`; }
 

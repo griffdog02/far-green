@@ -54,7 +54,8 @@ export class Terrain {
     await this.coarse(slice);
     const leaves: Tile[] = [];
     const split = (t: Tile) => {
-      if (t.size / N <= this.cellFor(t)) { leaves.push(t); return; }
+      // Split on the full cell count except on Low; far tiles are then drawn at half, as before.
+      if (t.size / (this.detail > 2 ? N / 2 : N) <= this.cellFor(t)) { leaves.push(t); return; }
       const h = t.size / 2;
       t.kids = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([i, j]) => ({ x: t.x + i * h, z: t.z + j * h, size: h }));
       t.kids.forEach(split);
@@ -82,17 +83,27 @@ export class Terrain {
     return this;
   }
 
+  /**
+   * Cells per edge. Low uses 16 everywhere: the quadtree then stops a level later, so the coarse neighbours that
+   * surround every fine area cost a quarter as much, while the green and tee keep the same cell size.
+   */
+  private cellsFor(t: Tile): number { return t.size >= FAR_TILE || this.detail > 2 ? N / 2 : N; }
+
   /** Target cell size for a tile: fine on the green and tee, coarser with distance from play. */
   private cellFor(t: Tile): number {
     const f = this.field, s = f.planet.scale, cx = t.x + t.size / 2, cz = t.z + t.size / 2, r = t.size * 0.71;
     const near = (x: number, z: number) => Math.max(0, Math.hypot(cx - x, cz - z) - r);
     // Fine where the ball is played; away from the line of play the cells grow quickly, since far ground only
     // shows as silhouette and shading.
-    const green = 0.42 + Math.max(0, near(f.greenC.x, f.greenC.z) - 16) * 0.09;
-    const tee = 0.6 + Math.max(0, near(0, 0) - 10) * 0.1;
-    const line = 0.95 * s + Math.max(0, f.edge(cx, cz) - r) * 0.075;
+    const lo = this.detail > 2;
+    const green = 0.42 + Math.max(0, near(f.greenC.x, f.greenC.z) - 16) * (lo ? 0.16 : 0.09);
+    const tee = 0.6 + Math.max(0, near(0, 0) - 10) * (lo ? 0.16 : 0.1);
+    // Low (phones) lets cells grow about twice as fast off the line of play; with flat colour fields and no grain
+    // there is nothing out there that needs the extra vertices.
+    const fall = lo ? 0.3 : 0.075;
+    const line = 0.95 * s + Math.max(0, f.edge(cx, cz) - r) * fall;
     // The green keeps most of its resolution on every tier: its slopes are what a putt is read from.
-    return Math.min(green * Math.min(this.detail, 2.1), Math.min(tee, line) * this.detail);
+    return Math.min(green * Math.min(this.detail, lo ? 2.3 : 2.1), Math.min(tee, line) * this.detail);
   }
 
   /** Low-resolution height grid, marched towards the sun for soft baked dune shadows. */
@@ -133,7 +144,7 @@ export class Terrain {
   }
 
   private tile(t: Tile): THREE.BufferGeometry {
-    const N = t.size >= FAR_TILE ? 16 : 32, V = N + 1;
+    const N = this.cellsFor(t), V = N + 1;
     t.n = N;
     const c = t.size / N, s = newSample(), W = V + 2;
     const H = new Float32Array(W * W);
@@ -226,45 +237,52 @@ export class Terrain {
           ${fen ? '#define FEN' : ''}
           uniform vec3 uWildA,uWildB,uRough,uFairA,uFairB,uGreen,uSand,uGlow,uLampCol;
           uniform vec4 uTarget,uPulse,uLamps[16]; uniform float uRead,uScale,uOob,uLiquid;
-          float gRough, gMetal, gFair, gGreen, gSand, gMirror; vec2 gBump;
+          float gRough, gMetal, gFair, gGreen, gSand, gMirror;
           float aa(float d){ float f=fwidth(d)*.8+.02; return clamp(.5-d/f*.5,0.,1.); }
-          float line(float d,float w){ float f=max(fwidth(d),1e-3); return (1.-smoothstep(w,w+f,abs(d)))*clamp(w*2./f,0.,1.); }
-          vec2 nGrad(vec2 p){ float e=.06; float h=vnoise(p); return vec2(vnoise(p+vec2(e,0.))-h,vnoise(p+vec2(0.,e))-h)/e; }`)
+          float line(float d,float w){ float f=max(fwidth(d),1e-3); return (1.-smoothstep(w,w+f,abs(d)))*clamp(w*2./f,0.,1.); }`)
         .replace('#include <color_fragment>', /* glsl */ `
-          vec3 wp=vFogW; float cd=length(wp-cameraPosition); float near=exp(-cd*.02/uScale), mid=exp(-cd*.004/uScale);
-          float n1=vfbm(wp.xz*.05), n2=vnoise(wp.xz*1.7), n3=vnoise(wp.xz*9.);
-          gFair=aa(vSdf.x+(n2-.5)*.5); gGreen=aa(vSdf.y); gSand=aa(vSdf.z+(n2-.5)*.35); gMirror=aa(vSdf.w);
-          float wild=smoothstep(8.,42.,vMis.z/uScale+(n1-.5)*26.);
-          vec3 ground=mix(uRough,mix(uWildB,uWildA,smoothstep(.25,.75,n1)),wild);
-          ground*=mix(1.,.82+.36*n3,near)*(.9+.2*n2);
-          gRough=.92; gMetal=0.; gBump=vec2(0.);
-          #ifndef FEN
-            // Wind ripples on the dunes.
-            float rp=wp.x*1.3+wp.z*.5+vnoise(wp.xz*.12)*9.; float rip=sin(rp*2.1);
-            gBump+=vec2(.93,.36)*cos(rp*2.1)*.2*wild*mid; ground*=1.+rip*.05*mid;
-            float fleck=step(.985,hash12(floor(wp.xz*14.)))*near; gRough=mix(gRough,.18,fleck);
-          #else
+          // Graphic, not photographic: flat colour fields with crisp edges, and only shapes big enough to never
+          // shimmer. Fine detail comes from analytic lines sized in screen pixels (fwidth), so they stay one or two
+          // pixels thin and anti-aliased at any distance and any resolution.
+          vec3 wp=vFogW; float cd=length(wp-cameraPosition); float mid=exp(-cd*.004/uScale);
+          float n1=vnoise(wp.xz*.035)*.65+vnoise(wp.xz*.09+3.7)*.35;
+          gFair=aa(vSdf.x); gGreen=aa(vSdf.y); gSand=aa(vSdf.z); gMirror=aa(vSdf.w);
+          float wild=smoothstep(8.,42.,vMis.z/uScale+(n1-.5)*22.);
+          vec3 ground=mix(uRough,mix(uWildB,uWildA,smoothstep(.3,.7,n1)),wild);
+          gRough=.92; gMetal=0.;
+          #ifdef FEN
             ground=mix(ground,ground*.45,smoothstep(1.2,.1,wp.y-uLiquid)); gRough=mix(gRough,.35,smoothstep(.9,.05,wp.y-uLiquid));
           #endif
-          gBump+=nGrad(wp.xz*2.2)*.16*mid+nGrad(wp.xz*11.)*.1*near;
-          float mow=smoothstep(-.12,.12,sin(wp.z*.42/uScale)*sin(wp.x*.42/uScale));
-          vec3 fair=mix(uFairA,uFairB,mow)*(.92+.16*mix(.5,n3,near));
-          ground=mix(ground,fair,gFair); gRough=mix(gRough,.72,gFair); gBump*=mix(1.,.3,gFair);
-          float gm=step(0.,sin(wp.x*3.1/uScale));
-          ground=mix(ground,uGreen*(.94+.08*gm)*(.96+.08*mix(.5,n3,near)),gGreen); gRough=mix(gRough,.6,gGreen); gBump*=mix(1.,.15,gGreen);
-          #ifndef FEN
-            float sh=hash12(floor(wp.xz*5.)+floor(wp.zx*3.)); vec3 sc=uSand*(.6+1.5*sh*sh);
-            gBump=mix(gBump,(vec2(hash12(floor(wp.xz*4.)),hash12(floor(wp.zx*4.)+5.))-.5)*1.1*mid,gSand); gRough=mix(gRough,.16,gSand);
-          #else
-            vec3 sc=uSand*(.85+.3*n3);
-          #endif
-          ground=mix(ground,sc,gSand);
+          // Collar: a darker band hugging the fairway, so the shape of the hole reads at a glance.
+          ground*=1.-.12*aa(vSdf.x-1.4*uScale)*(1.-gFair);
+          // Fairway: two-tone mowing bands across the line of play, hard-edged but anti-aliased; they double as a
+          // sense of distance.
+          float sw=wp.z/(7.*uScale), swf=max(fwidth(sw),1e-4), tri=abs(fract(sw*.5)*2.-1.);
+          float mow=mix(.5,clamp(.5+(tri-.5)/swf,0.,1.),smoothstep(.6,.2,swf));
+          ground=mix(ground,mix(uFairA,uFairB,mow),gFair); gRough=mix(gRough,.8,gFair);
+          // Green: one flat colour, a faint metre grid near the camera and a lighter fringe just inside the edge.
+          vec2 gq=wp.xz/uScale, gfw=max(fwidth(gq),vec2(1e-4)); vec2 gg=abs(fract(gq+.5)-.5)/gfw;
+          float grid=(1.-smoothstep(.5,1.3,min(gg.x,gg.y)))*smoothstep(.45,.12,max(gfw.x,gfw.y));
+          float fringe=gGreen*(1.-aa(vSdf.y+.45*uScale));
+          vec3 gr=uGreen*(1.+.05*grid)*(1.+.1*fringe);
+          ground=mix(ground,gr,gGreen); gRough=mix(gRough,.7,gGreen);
+          // Bunkers: matte mineral basins, deeper toward the middle, with a sharp light lip.
+          float deep=smoothstep(0.,-2.5*uScale,vSdf.z), lip=gSand*(1.-aa(vSdf.z+.2*uScale));
+          vec3 sc=mix(uSand*(1.-.2*deep),uSand*1.9+vec3(.035),lip);
+          ground=mix(ground,sc,gSand); gRough=mix(gRough,.97,gSand);
+          // Mirror floors: polished panels on a clean grid.
           vec2 tl=abs(fract(wp.xz/6.)-.5); float seam=smoothstep(.49-fwidth(wp.x)*.2,.498,max(tl.x,tl.y))*mid;
-          ground=mix(ground,vec3(.50,.54,.58)*(1.-.7*seam),gMirror); gRough=mix(gRough,.045+.3*seam,gMirror); gMetal=gMirror*(1.-seam); gBump*=1.-gMirror;
+          ground=mix(ground,vec3(.50,.54,.58)*(1.-.7*seam),gMirror); gRough=mix(gRough,.045+.3*seam,gMirror); gMetal=gMirror*(1.-seam);
+          // Topographic contours: every 0.9 m of height, a heavier line every fifth. Darker on light ground and
+          // lighter on dark ground; faded out wherever they would crowd closer than a few pixels.
+          float tch=wp.y/(.9*uScale), cfw=max(fwidth(tch),1e-4), cpx=abs(fract(tch+.5)-.5)/cfw;
+          float maj=step(mod(floor(tch+.5),5.),.5);
+          float topo=(1.-smoothstep(.45+.35*maj,1.15+.45*maj,cpx))*smoothstep(.6,.2,cfw)*(1.-gGreen)*(1.-gSand)*(1.-gMirror)*mix(1.,.5,gFair);
+          float lum=dot(ground,vec3(.3,.59,.11));
+          ground=mix(ground,lum>.16?ground*.66:ground*1.8+.014,topo*mix(.6,1.,maj));
           diffuseColor.rgb=ground;`)
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor=gRough;')
         .replace('#include <metalnessmap_fragment>', 'float metalnessFactor=gMetal;')
-        .replace('#include <normal_fragment_maps>', 'normal=normalize(normal-(viewMatrix*vec4(gBump.x,0.,gBump.y,0.)).xyz);')
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
           reflectedLight.directDiffuse*=vMis.x; reflectedLight.directSpecular*=vMis.x; reflectedLight.indirectDiffuse*=vMis.y*(.75+.25*vMis.x);`)
         .replace('#include <emissivemap_fragment>', /* glsl */ `
@@ -284,8 +302,7 @@ export class Terrain {
             em+=vec3(.45,1.,.72)*uTarget.w*(line(td-uTarget.z,tw)+.1*step(td,uTarget.z)+line(td,tw*1.6)); }
           em+=vec3(1.,.3,.2)*line(vMis.z-uOob,.16)*step(.5,fract((wp.x+wp.z)*.12))*.5;
           #ifdef FEN
-            float shore=wp.y-uLiquid; em+=uGlow*.16*smoothstep(.32,.0,shore)*step(0.,shore)*(.4+.6*vnoise(wp.xz*1.2+uTime*.3));
-            float sp=step(.994,hash12(floor(wp.xz*3.)))*smoothstep(.3,0.,length(fract(wp.xz*3.)-.5)); em+=uGlow*sp*near*(1.-gFair)*(1.-gGreen)*.7*(.5+.5*sin(uTime+wp.x*3.));
+            float shore=wp.y-uLiquid; em+=uGlow*.2*(1.-smoothstep(0.,.22,shore))*step(0.,shore)*(.7+.3*sin(uTime*.8+wp.x*.15));
           #endif
           for(int i=0;i<16;i++){ vec3 l=uLamps[i].xyz-wp; float a=uLamps[i].w; if(a<=0.) continue; float d2=dot(l,l);
             em+=diffuseColor.rgb*uLampCol*a*max(dot(normalize(l),vec3(0.,1.,0.)),0.)/(1.+d2*.055)*smoothstep(1600.,200.,d2); }

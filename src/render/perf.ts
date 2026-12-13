@@ -44,7 +44,7 @@ export class PerfHud {
   private constructor() {
     this.el = document.createElement('div');
     this.el.id = 'perf-hud';
-    this.el.style.cssText = 'position:fixed;left:max(6px,env(safe-area-inset-left));bottom:max(6px,env(safe-area-inset-bottom));z-index:9999;pointer-events:none;'
+    this.el.style.cssText = 'position:fixed;right:max(6px,env(safe-area-inset-right));top:calc(env(safe-area-inset-top) + 142px);z-index:9999;pointer-events:none;'
       + 'font:500 10px/1.45 "JetBrains Mono Variable",ui-monospace,monospace;color:#bfffe0;background:rgba(4,8,12,.72);border:1px solid rgba(110,255,190,.25);'
       + 'padding:5px 7px;border-radius:3px;white-space:pre;letter-spacing:.02em;backdrop-filter:blur(4px)';
     document.body.appendChild(this.el);

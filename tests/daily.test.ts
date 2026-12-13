@@ -68,6 +68,16 @@ describe('scorecard', () => {
     expect(streakFrom(['2026-12-09', '2026-12-11', '2026-12-12'], '2026-12-12')).toBe(2);
     expect(streakFrom(['2026-12-09'], '2026-12-12')).toBe(0);
   });
+
+  it('says whether a Glimpse was used', () => {
+    const base = { dayNumber: 7, planet: 'Vitrine', hole: 'The Missing Work', par: 3, strokes: 2, marks: ['green', 'holed'] as const, streak: 3 };
+    expect(formatScorecard({ ...base, marks: [...base.marks], glimpses: 0 }).split('\n')).toEqual(
+      ['FAR GREEN #7 · Vitrine — The Missing Work', 'Par 3 · 2 strokes · Birdie (−1)', '🟩⛳', '◇ No Glimpse', '🔥 3-day streak', 'fargreen.io']);
+    expect(formatScorecard({ ...base, marks: [...base.marks], glimpses: 1 })).toContain('\n🔮 Glimpse used\n');
+    expect(formatScorecard({ ...base, marks: [...base.marks], glimpses: 2 })).toContain('\n🔮 Glimpse used ×2\n');
+    // Cards from before Glimpse was recorded say nothing about it.
+    expect(formatScorecard({ ...base, marks: [...base.marks] })).not.toMatch(/Glimpse/);
+  });
 });
 
 describe('daily verification', () => {
@@ -106,3 +116,4 @@ describe('daily verification', () => {
     if (log.length > 1) expect(replayDaily({ dateKey: key, golfer: golfer.id, log: [log[1], log[0], ...log.slice(2)].map((s, i) => ({ ...s, clock: 10 - i })) }).reason).toMatch(/clock/);
   });
 });
+

@@ -198,6 +198,8 @@ export interface ScorecardInput {
   marks: StrokeMark[];
   streak: number;
   pickedUp?: boolean;
+  /** How many Glimpses were used on the official run. Left out on cards saved before this was recorded. */
+  glimpses?: number;
   url?: string;
 }
 
@@ -212,6 +214,7 @@ export function formatScorecard(s: ScorecardInput): string {
     'Par ' + s.par + ' · ' + (s.pickedUp ? '' : s.strokes + (s.strokes === 1 ? ' stroke' : ' strokes') + ' · ') + scoreLine(s.strokes, s.par, s.pickedUp),
     s.marks.map((m) => MARK_GLYPH[m]).join(''),
   ];
+  if (s.glimpses !== undefined) lines.push(s.glimpses > 0 ? '🔮 Glimpse used' + (s.glimpses > 1 ? ' ×' + s.glimpses : '') : '◇ No Glimpse');
   if (s.streak > 0) lines.push('🔥 ' + s.streak + '-day streak');
   lines.push(s.url ?? 'fargreen.io');
   return lines.join('\n');

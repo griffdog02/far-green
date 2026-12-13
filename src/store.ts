@@ -34,6 +34,8 @@ export interface DailyRecord {
   par?: number;
   marks?: StrokeMark[];
   pickedUp?: boolean;
+  /** Glimpses used on the official run. */
+  glimpses?: number;
   at?: number;
 }
 

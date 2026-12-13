@@ -201,3 +201,23 @@
   .fg-gname { font-size: 32px; }
   .fg-bio { display: none; }
 }
+
+/* Expansion: seven planets and nine golfers. Rails and rosters scroll sideways rather than wrap. */
+.fg-rail { max-width: min(calc(100vw - 470px), 1180px); overflow-x: auto; overflow-y: visible; scrollbar-width: none; padding-top: 6px; }
+.fg-rail::-webkit-scrollbar, .fg-roster::-webkit-scrollbar, .fg-pins::-webkit-scrollbar { display: none; }
+.fg-rail button { flex: none; min-width: 128px; }
+.fg-roster { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(84px, 1fr); overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; }
+.fg-roster button { scroll-snap-align: start; white-space: nowrap; }
+.fg-pins { display: flex; align-items: center; gap: 6px; margin: 10px 0 2px; overflow-x: auto; scrollbar-width: none; }
+.fg-pins button { flex: none; display: flex; align-items: center; gap: 7px; padding: 6px 10px; border: 1px solid var(--hair); border-radius: 2px; background: rgba(4, 6, 9, .45); color: var(--dim); font-size: 11px; }
+.fg-pins button i { width: 7px; height: 7px; transform: rotate(45deg); border: 1px solid currentColor; }
+.fg-pins button[aria-pressed=true] { color: var(--ink); border-color: var(--green); background: rgba(107, 240, 168, .08); }
+.fg-pins button[aria-pressed=true] i { background: var(--green); border-color: var(--green); box-shadow: 0 0 10px var(--green); }
+.fg-pins .step { padding: 6px 9px; }
+.fg-courses li.sel button { background: linear-gradient(90deg, rgba(107, 240, 168, .1), transparent); }
+@media (max-aspect-ratio: 9/10) {
+  .fg-rail { max-width: none; justify-content: flex-start; flex-wrap: nowrap; }
+  .fg-rail button { min-width: 0; }
+}
+.scorecard .crust { fill: rgba(255, 138, 60, .18); stroke: #ff8a3c; stroke-width: 1.2; }
+.scorecard .flux { stroke: rgba(95, 230, 255, .35); fill: none; stroke-linecap: round; }

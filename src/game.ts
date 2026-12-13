@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Audio } from './audio/audio';
-import { bossFor, course } from './data/courses';
+import { bossFor, course, COURSES } from './data/courses';
 import { golfer } from './data/golfers';
 import { planet } from './data/planets';
 import { World } from './render/world';
@@ -104,7 +104,8 @@ export class Game {
   constructor(canvas: HTMLCanvasElement) {
     this.world = new World(canvas, save.settings.quality);
     this.ui = new UI({
-      planet: (id) => { this.world.map.show(id); this.audio.ambience(LOOKS[id === 'vitrine' ? 'gallery' : 'lowtide'].tone, id === 'undertow'); },
+      planet: (id) => { this.world.map.show(id); this.audio.ambience(LOOKS[COURSES.find((c) => c.planet === id)!.id].tone, planet(id).terrain.kind === 'fen'); },
+      coursePin: (id) => { const c = COURSES.find((k) => k.id === id); if (c) this.world.map.focusCourse(c.planet, c.id); },
       golferView: (id, x) => this.world.map.showGolfer(id, x),
       home: () => this.world.map.show('title'),
       start: (c, g, b) => void this.start(c, g, b), faceBoss: () => void this.faceBoss(),
@@ -370,7 +371,7 @@ export class Game {
   private async start(courseId: string, golferId: string, boss = false) {
     this.mode = boss ? 'boss' : 'course';
     const c = course(courseId);
-    this.round = new Round(c, planet(c.planet), [golfer(golferId)], boss ? [bossFor(c.planet).hole] : undefined);
+    this.round = new Round(c, planet(c.planet), [golfer(golferId)], boss && bossFor(c.planet) ? [bossFor(c.planet)!.hole] : undefined);
     this.round.gimme = save.settings.gimmes ? GIMME : 0;
     await this.load(true);
   }
@@ -507,7 +508,7 @@ export class Game {
     this.ui.transitDone();
     await this.tween(200, () => {});
     w.showMap = false;
-    this.audio.ambience(w.look.tone, r.planet.id === 'undertow');
+    this.audio.ambience(w.look.tone, r.planet.terrain.kind === 'fen');
     this.clock = 0;
     this.outcome = null;
     this.swing.wide = r.player.golfer.id === 'wren' ? 1.25 : 1;
@@ -867,6 +868,7 @@ export class Game {
     else if (o.pickedUp) this.ui.toast('Stroke limit', 'Ball picked up');
     else if (res.outcome === 'liquid') { this.ui.toast(r.planet.liquidName, 'One penalty stroke. Dropping on the near side'); this.hostSays('hazard', 500); }
     else if (res.outcome === 'oob') this.ui.toast('Out of bounds', 'One penalty stroke');
+    else if (res.outcome === 'crust') { this.ui.toast('The crust gave way', 'Too hard a landing. One penalty stroke, dropping behind it'); this.hostSays('hazard', 500); }
     else if (o.washed) this.ui.toast('The tide took your lie', 'Moved to dry ground, no penalty');
     else this.ui.toast(distAuto(res.total), this.shot.type === 'putt' ? `${distAuto(r.distance())} to the cup` : `${r.planet.surfaces[r.player.lie].label}. ${distAuto(r.distance())} to the pin`, 2200);
   }
@@ -917,14 +919,14 @@ export class Game {
     if (!r.roundDone) { r.nextHole(); await this.load(false); return; }
     const planetId = r.planet.id, seen = save.boss[planetId];
     if (r.boss) {
-      const b = bossFor(planetId), me = r.players[0].card[r.hole], won = this.outcome?.pickedUp === false;
+      const b = bossFor(planetId)!, me = r.players[0].card[r.hole], won = this.outcome?.pickedUp === false;
       const record = won && (!seen?.score || me < seen.score);
       save.boss[planetId] = { open: true, via: seen?.via ?? r.course.id, score: record ? me : seen?.score };
       persist();
       this.ui.bossSummary(r, won ? `${b.name} is beaten` : `${b.name} holds`, won ? b.lines.win : b.lines.lose, record);
       return;
     }
-    save.boss[planetId] = { ...seen, open: true, via: r.course.id };
+    if (bossFor(planetId)) save.boss[planetId] = { ...seen, open: true, via: r.course.id };
     const mine = r.players[0].card.reduce((a, b) => a + b, 0), host = r.course.holes.reduce((a, h) => a + h.rival, 0);
     const old = save.best[r.course.id], beat = mine < host, record = !old || mine < old.score;
     save.best[r.course.id] = { score: record ? mine : old.score, beat: beat || !!old?.beat };
@@ -936,7 +938,9 @@ export class Game {
   private async faceBoss() {
     const r = this.round;
     if (!r || !r.roundDone || r.boss) return;
-    r.addHole(bossFor(r.planet.id).hole);
+    const b = bossFor(r.planet.id);
+    if (!b) return;
+    r.addHole(b.hole);
     r.nextHole();
     await this.load(false);
   }

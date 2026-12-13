@@ -96,6 +96,10 @@ function holeMap(h: HoleDef): string {
     ...ticks,
     ...(h.props ?? []).map((p) => prop(p, u)),
     ...(h.wells ?? []).map((w) => `<circle class="reach" cx="${w.at[0]}" cy="${-w.at[1]}" r="${w.reach}"/><circle class="${w.strength > 0 ? 'pull' : 'push'}" cx="${w.at[0]}" cy="${-w.at[1]}" r="${Math.max(w.r, u * 2.4)}"/>`),
+    ...(h.crust ?? []).map((k) => ell(k.at[0], -k.at[1], k.rx, k.rz, k.rot, 'crust')),
+    ...(h.caps ?? []).map((k) => `<circle class="vent" cx="${k.at[0]}" cy="${-k.at[1]}" r="${k.r}"/>`),
+    ...(h.ribbons ?? []).map((k) => `<path class="flux" d="M${k.from[0]} ${-k.from[1]}L${k.to[0]} ${-k.to[1]}" stroke-width="${k.r}"/>`),
+    ...(h.domes ?? []).map((k) => `<circle class="push" cx="${k.at[0]}" cy="${-k.at[1]}" r="${k.r}" fill-opacity=".25"/>`),
     ...(h.vents ?? []).map((v) => [1, 0.62, 0.28].map((k) => `<circle class="vent" cx="${v.at[0]}" cy="${-v.at[1]}" r="${f1(v.r * k)}"/>`).join('')),
     ...(h.boss ? [`<circle class="shield" cx="${f1(g.x)}" cy="${f1(g.z)}" r="${h.boss.shield}"/>`, ...h.boss.cores.map((c) => `<circle class="reach" cx="${c.at[0]}" cy="${-c.at[1]}" r="${c.orbit}"/><circle class="core" cx="${f1(c.at[0] + c.orbit)}" cy="${-c.at[1]}" r="${c.r}"/>`)] : []),
     `<rect class="t" x="${f1(-u * 1.8)}" y="${f1(-u * 1.1)}" width="${f1(u * 3.6)}" height="${f1(u * 2.2)}" rx="${f1(u * 0.4)}"/>`,
@@ -135,8 +139,24 @@ const FLAVOUR: Record<string, { kicker: string; row: [string, (h: HoleDef) => st
 const windArrow = (h: HoleDef) =>
   `<span class="wind"><svg viewBox="-6 -6 12 12" aria-hidden="true"><path d="M0 4.5V-4M-2.6 -1.4L0 -4.4 2.6 -1.4" transform="rotate(${h.wind[1]})"/></svg>${h.wind[0]}</span>`;
 
+/** Expansion courses share one card style per planet quirk. */
+const QUIRK_FLAVOUR = (c: CourseDef) => {
+  const q = (h: HoleDef) => (h.crust?.length ? `${h.crust.length} crust` : h.caps?.length ? `${h.caps.length} caps` : h.ribbons?.length ? `${h.ribbons.length} ribbons` : h.domes?.length ? `${h.domes.length} domes` : h.jet ? `${h.jet.speed} m/s @ ${h.jet.height} m` : '–');
+  const k: Record<string, [string, string, [string, string][]]> = {
+    hearth: ['Heat chart', 'Crust', [['crust', 'Brittle crust'], ['w', 'Magma'], ['s', 'Ash']]],
+    orchard: ['Grafting log', 'Caps', [['vent', 'Bounce cap'], ['w', 'Nectar'], ['s', 'Pollen']]],
+    tether: ['Berth manifest', 'Ribbons', [['flux', 'Flux ribbon'], ['w', 'Coolant'], ['s', 'Filings']]],
+    lull: ['Vigil card', 'Domes', [['push', 'Slow dome'], ['w', 'Mist'], ['s', 'Chalk']]],
+    aloft: ['Flight card', 'Jet', [['w', 'Cloud sea'], ['s', 'Drift']]],
+  };
+  const [kicker, label, legend] = k[c.planet] ?? ['Course card', 'Holes', [['s', 'Sand']]];
+  return { kicker, row: [label, q] as [string, (h: HoleDef) => string], crest: '<svg viewBox="0 0 40 40"><path d="M20 4l14 16-14 16L6 20z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="20" cy="20" r="4" fill="currentColor"/></svg>', legend };
+};
+FLAVOUR.annex = { ...FLAVOUR.plumbline, kicker: 'Overflow register' };
+FLAVOUR.floodgate = { ...FLAVOUR.breathing, kicker: 'Pump log' };
+
 export function scorecard(c: CourseDef): string {
-  const fl = FLAVOUR[c.id], yd = save.settings.units === 'yd', k = yd ? 1.09361 : 1;
+  const fl = FLAVOUR[c.id] ?? QUIRK_FLAVOUR(c), yd = save.settings.units === 'yd', k = yd ? 1.09361 : 1;
   const lens = c.holes.map(holeLength), sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
   // Stroke index: the hole that asks most per shot is the hardest.
   const order = c.holes.map((h, i) => [lens[i] / h.par, i]).sort((a, b) => b[0] - a[0]).map(([, i]) => i);

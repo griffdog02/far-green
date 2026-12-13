@@ -63,7 +63,7 @@ export interface HudState {
 }
 
 export interface Actions {
-  planet(id: string): void; golferView(id: string, x: number): void; home(): void;
+  planet(id: string): void; coursePin(id: string): void; golferView(id: string, x: number): void; home(): void;
   start(course: string, golfer: string, boss: boolean): void; faceBoss(): void;
   club(step: number): void; type(id: ShotTypeId): void; strike(spin: number, shape: number): void; address(): void; survey(): void; glimpse(): void; mulligan(): void; restart(): void;
   resume(): void; quit(): void; next(): void; settings(): void; sound(): void;
@@ -112,6 +112,8 @@ export class UI {
   private padDrag = false;
   private lineTimer = 0;
   private toastTimer = 0;
+  /** The course whose pin the planet chart is showing. */
+  private pinCourse = '';
   private pick = { course: 'gallery', golfer: save.golfer, planet: 'vitrine', boss: false };
 
   constructor(private act: Actions) {
@@ -139,11 +141,15 @@ export class UI {
     pad.addEventListener('pointerup', () => { this.padDrag = false; });
     pad.addEventListener('dblclick', () => this.act.strike(0, 0));
     addEventListener('resize', () => { if (this.screen === 'golfer-screen') this.frameGolfer(); });
+    // Hovering or focusing a course on the planet chart turns the globe to its pin.
+    for (const t of ['pointerover', 'focusin']) $('#ui').addEventListener(t, (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>('.fg-courses [data-do=course]'); if (b && b.dataset.v && b.dataset.v !== this.pinCourse) this.selectPin(b.dataset.v); });
   }
 
   private handle(what: string, v: string) {
     switch (what) {
       case 'planets': this.planets(v || this.pick.planet); break;
+      case 'pin': this.selectPin(v); break;
+      case 'pin-step': { const cs = COURSES.filter((c) => c.planet === this.pick.planet), i = cs.findIndex((c) => c.id === this.pinCourse); this.selectPin(cs[(i + +v + cs.length) % cs.length].id); break; }
       case 'title': this.title(); this.act.home(); break;
       case 'course': if (!canPlayCourse(v)) { this.offer(COURSES.find((c) => c.id === v)!.planet); break; } this.pick.course = v; this.pick.boss = false; this.closeModal(); this.golfers(); break;
       case 'daily': this.act.daily(); break;
@@ -242,6 +248,14 @@ export class UI {
       <aside class="fg-coords mono" aria-hidden="true"><span>FG-SYS / ${p.name.toUpperCase()}</span><span>${gravity(p.gravity).toUpperCase()} · ${p.density}× AIR · ${dist(p.driverCarry).toUpperCase()} CARRY</span><span>BUILD ${VERSION}</span></aside>`, 'title-screen daily-screen orbit-screen');
   }
 
+  /** Lights a course pin on the globe and the matching row and chip. */
+  private selectPin(id: string) {
+    this.pinCourse = id;
+    this.act.coursePin(id);
+    document.querySelectorAll<HTMLElement>('.fg-pins [data-do=pin]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === id)));
+    document.querySelectorAll<HTMLElement>('.fg-courses li').forEach((li) => li.classList.toggle('sel', li.querySelector<HTMLElement>('[data-do=course]')?.dataset.v === id));
+  }
+
   /** Orbital chart: the planet framed in the live starmap, telemetry and courses beside it, a rail to switch bodies. */
   planets(id: string) {
     this.pick.planet = id;
@@ -259,8 +273,8 @@ export class UI {
         <span class="detail">${c.twistDetail}</span>
       </button></li>`;
     };
-    const boss = save.boss[id]?.open ? (() => {
-      const b = bossFor(id), s = save.boss[id];
+    const boss = save.boss[id]?.open && bossFor(id) ? (() => {
+      const b = bossFor(id)!, s = save.boss[id];
       return `<li class="boss"><button data-do="boss-pick" data-v="${id}"><span class="idx mono">B</span>
         <span class="nm"><strong>${b.name}</strong><em>Boss battle</em></span><span class="cta mono">FACE${ARROW}</span>
         <span class="stats mono">1 HOLE · PAR ${b.hole.par} · BEST ${s.score ?? '—'}</span><span class="detail">${b.title}. Break three ${b.core[1]} to unseal the green.</span></button></li>`;
@@ -281,14 +295,16 @@ export class UI {
         <ul class="fg-quirks mono">${quirks.map((q) => `<li>${q.toUpperCase()}</li>`).join('')}</ul>
         <p class="fg-blurb">${p.blurb}</p>
         <h2 class="sec mono"><span>COURSES</span><span>${String(courses.length).padStart(2, '0')}</span></h2>
+        <div class="fg-pins mono" role="group" aria-label="Course pins"><button class="step" data-do="pin-step" data-v="-1" aria-label="Previous course">‹</button>${courses.map((c, i) => `<button data-do="pin" data-v="${c.id}" aria-pressed="false"><i></i>PIN ${String(i + 1).padStart(2, '0')} · ${c.pin.lat >= 0 ? 'N' : 'S'}${Math.abs(c.pin.lat)} ${c.pin.lon >= 0 ? 'E' : 'W'}${Math.abs(c.pin.lon)}</button>`).join('')}<button class="step" data-do="pin-step" data-v="1" aria-label="Next course">›</button></div>
         <ol class="fg-courses">${courses.map(row).join('')}${boss}</ol>
         ${owned ? '' : `<div class="fg-unlock"><div><span class="mono">TODAY’S HOLE IS FREE</span><strong>Unlock all of ${p.name}</strong><em>Every course and the boss. Any device, progress saved.</em></div><button class="go" data-do="offer" data-v="${id}">${PRICES.planet}</button></div>`}
       </section>`, 'planet-screen orbit-screen');
+    this.selectPin(courses.some((c) => c.id === this.pick.course) ? this.pick.course : courses[0].id);
   }
 
   golfers() {
     const g = GOLFERS.find((q) => q.id === this.pick.golfer) ?? GOLFERS[0], c = COURSES.find((q) => q.id === this.pick.course)!;
-    const p = planet(c.planet), boss = this.pick.boss ? bossFor(c.planet) : null;
+    const p = planet(c.planet), boss = this.pick.boss ? bossFor(c.planet) ?? null : null;
     const bar = (n: string, v: number) => `<div class="stat"><dt>${n}</dt><dd aria-label="${v} of 10"><i style="width:${v * 10}%"></i></dd><b>${String(v).padStart(2, '0')}</b></div>`;
     const what = boss ? `<span class="hot">BOSS</span><span>${boss.name.toUpperCase()}</span><span>PAR ${boss.hole.par}</span>`
       : `<span class="hot">${c.name.toUpperCase()}</span><span>${c.holes.length} HOLES</span><span>PAR ${coursePar(c)}</span>`;
@@ -371,8 +387,8 @@ export class UI {
   summary(r: Round, verdict: string, line: string, record: boolean) {
     const me = total(r.players[0].card), b = bossFor(r.planet.id);
     this.show(`<div class="lower"><h2>${verdict}</h2><p class="lead">${me} strokes, ${toPar(me - coursePar(r.course))} to par${record ? '. New personal best' : ''}</p><p class="quote">${line}</p>${this.card(r)}
-      <p class="boss-offer">Something is waiting over the last green. ${b.name}: one hole, par ${b.hole.par}, scored on its own.</p>
-      <nav class="row-btns"><button class="main go" data-do="boss">Face ${b.name}</button><button data-do="quit">Return to orbit</button></nav></div>`, 'hole-screen');
+      ${b ? `<p class="boss-offer">Something is waiting over the last green. ${b.name}: one hole, par ${b.hole.par}, scored on its own.</p>` : ''}
+      <nav class="row-btns">${b ? `<button class="main go" data-do="boss">Face ${b.name}</button>` : ''}<button class="${b ? '' : 'main go'}" data-do="quit">Return to orbit</button></nav></div>`, 'hole-screen');
   }
 
   /** End of a boss battle. */
@@ -514,7 +530,7 @@ export class UI {
       <section class="offer"><span class="kicker">Planet unlock</span>
         <h3>Unlock all of ${p.name}</h3>
         <p>Every course on ${p.name}. Play any time, on any device, with your scores and progress saved.</p>
-        <ul><li>${courses.length} courses · ${holes} holes, plus the boss, ${boss.name}</li><li>Unlimited replays and practice</li><li>Progress and bests synced across devices</li></ul>
+        <ul><li>${courses.length} courses · ${holes} holes${boss ? `, plus the boss, ${boss.name}` : ''}</li><li>Unlimited replays and practice</li><li>Progress and bests synced across devices</li></ul>
         <button class="go buy" data-do="offer" data-v="${p.id}">Unlock ${p.name} · ${PRICES.planet}</button>
         <p class="pass"><strong>Full Game Pass</strong> Every planet, now and later. ${PRICES.full}. <button class="link" data-do="offer" data-v="full">See the pass</button></p>
       </section>`;
@@ -594,7 +610,7 @@ export class UI {
     const title = full ? 'Full Game Pass' : `Unlock ${p!.name}`;
     const courses = full ? [] : COURSES.filter((c) => c.planet === p!.id);
     this.modal(`<span class="kicker">${full ? 'Every planet' : 'Planet unlock'}</span><h2>${title}</h2>
-      <p class="sub">${full ? 'Every planet and course in Far Green, including every planet added later. One purchase, all devices.' : `All of ${p!.name}: ${courses.map((c) => c.name).join(' and ')}, and ${bossFor(p!.id).name}. Play any time, with progress saved across devices.`}</p>
+      <p class="sub">${full ? 'Every planet and course in Far Green, including every planet added later. One purchase, all devices.' : `All of ${p!.name}: ${courses.map((c) => c.name).join(', ')}${bossFor(p!.id) ? `, and ${bossFor(p!.id)!.name}` : ''}. Play any time, with progress saved across devices.`}</p>
       <p class="price">${full ? PRICES.full : PRICES.planet} <span>one time · preview price</span></p>
       <p class="sub">Secure checkout opens here once accounts and payments are live.${PREVIEW_STORE ? ' In this preview build you can unlock on this device to try the flow.' : ''}</p>
       <div class="row-btns">${PREVIEW_STORE ? `<button class="main go" data-do="unlock" data-v="${what}">Preview: unlock now</button>` : '<button class="main go" disabled>Checkout · soon</button>'}<button data-do="close">Not now</button></div>

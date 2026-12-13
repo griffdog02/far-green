@@ -63,7 +63,7 @@ export interface HudState {
 }
 
 export interface Actions {
-  planet(id: string): void; coursePin(id: string): void; golferView(id: string, x: number): void; home(): void;
+  planet(id: string): void; galaxy(on: boolean): void; coursePin(id: string): void; golferView(id: string, x: number): void; home(): void;
   start(course: string, golfer: string, boss: boolean): void; faceBoss(): void;
   club(step: number): void; type(id: ShotTypeId): void; strike(spin: number, shape: number): void; address(): void; survey(): void; glimpse(): void; mulligan(): void; restart(): void;
   resume(): void; quit(): void; next(): void; settings(): void; sound(): void;
@@ -149,7 +149,10 @@ export class UI {
     switch (what) {
       case 'planets': this.planets(v || this.pick.planet); break;
       case 'pin': this.selectPin(v); break;
-      case 'pin-step': { const cs = COURSES.filter((c) => c.planet === this.pick.planet), i = cs.findIndex((c) => c.id === this.pinCourse); this.selectPin(cs[(i + +v + cs.length) % cs.length].id); break; }
+      case 'galaxy': this.setGalaxy(!this.galaxy); break;
+      case 'galaxy-pick': this.setGalaxy(false); this.planets(v); break;
+      case 'planet-step': { const i = PLANETS.findIndex((q) => q.id === this.pick.planet); this.planets(PLANETS[(i + +v + PLANETS.length) % PLANETS.length].id); break; }
+      case 'pin-step': { const cs = this.pinItems(this.pick.planet), i = cs.findIndex((c) => c.id === this.pinCourse); this.selectPin(cs[(i + +v + cs.length) % cs.length].id); break; }
       case 'title': this.title(); this.act.home(); break;
       case 'course': if (!canPlayCourse(v)) { this.offer(COURSES.find((c) => c.id === v)!.planet); break; } this.pick.course = v; this.pick.boss = false; this.closeModal(); this.golfers(); break;
       case 'daily': this.act.daily(); break;
@@ -205,9 +208,13 @@ export class UI {
   private show(html: string, name: string) {
     const s = $('#screen');
     s.className = name;
+    // Rebuilding the same screen (picking a planet or golfer) must not throw the sideways strips back to the start.
+    const keep = this.screen === name ? this.stripScroll(s) : null;
     s.innerHTML = html;
+    this.restoreStrips(s, keep);
     s.hidden = !html;
     this.screen = name;
+    if (!name.includes('planet-screen')) this.galaxy = false;
     s.querySelector<HTMLElement>('.main')?.focus({ preventScroll: true });
     clearInterval(this.countdown);
     if (s.querySelector('[data-countdown]')) {
@@ -217,8 +224,95 @@ export class UI {
     }
   }
   get open() { return this.screen !== ''; }
+  private static STRIPS = '.fg-rail, .fg-roster, .fg-pins';
+  private stripScroll(s: HTMLElement) { const m = new Map<string, number>(); s.querySelectorAll<HTMLElement>(UI.STRIPS).forEach((e) => m.set(e.classList[0], e.scrollLeft)); return m; }
+  /** Puts each strip back where it was scrolled, then brings its selected item into view (centred) without moving the page. */
+  private restoreStrips(s: HTMLElement, keep: Map<string, number> | null) {
+    s.querySelectorAll<HTMLElement>(UI.STRIPS).forEach((e) => {
+      const was = keep?.get(e.classList[0]);
+      if (was != null) e.scrollLeft = was;
+      const sel = e.querySelector<HTMLElement>('[aria-pressed=true]');
+      if (!sel) return;
+      const er = e.getBoundingClientRect(), sr = sel.getBoundingClientRect();
+      const left = e.scrollLeft + sr.left - er.left - (e.clientWidth - sr.width) / 2;
+      const target = Math.max(0, Math.min(e.scrollWidth - e.clientWidth, left));
+      const smooth = !!was && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (Math.abs(target - e.scrollLeft) > 1) e.scrollTo({ left: target, behavior: smooth ? 'smooth' : 'auto' });
+    });
+  }
   get screenName() { return this.screen; }
-  get choosingPlanet() { return this.screen.includes('planet-screen') ? this.pick.planet : null; }
+  /** Planet select: float the active pin's card beside its 3D pin, joined by a leader line, every frame. */
+  placePinCard(project: (planetId: string, courseId: string) => { x: number; y: number; facing: number; cx: number; cy: number; r: number } | null) {
+    const layer = document.querySelector<HTMLElement>('.fg-pinlayer'), card = layer?.querySelector<HTMLElement>('.fg-pincard');
+    if (!layer || !card) return;
+    if (this.galaxy) { layer.style.opacity = '0'; layer.classList.add('off'); return; }
+    const item = this.pinItems(this.pick.planet).find((k) => k.id === this.pinCourse);
+    const pin = item ? project(this.pick.planet, item.course) : null;
+    const svg = layer.querySelector<SVGSVGElement>('.fg-leader')!;
+    if (!pin) { layer.style.opacity = '0'; return; }
+    const W = innerWidth, H = innerHeight, cw = card.offsetWidth, ch = card.offsetHeight;
+    const rail = document.querySelector('.fg-bodytag')?.getBoundingClientRect() ?? document.querySelector('.fg-railbar')!.getBoundingClientRect();
+    const dock = document.querySelector('.fg-pindock')?.getBoundingClientRect();
+    const top = rail.bottom + 10, bottom = (dock ? dock.top : H) - 10, m = 12;
+    const gap = 34;
+    // Prefer down-right of the pin, then the other three diagonals; take the first that fits, else clamp.
+    const spots = [[pin.x + gap, pin.y + gap * 0.7], [pin.x - gap - cw, pin.y + gap * 0.7], [pin.x + gap, pin.y - gap * 0.7 - ch], [pin.x - gap - cw, pin.y - gap * 0.7 - ch]];
+    const fits = (l: number, t: number) => l >= m && l + cw <= W - m && t >= top && t + ch <= bottom;
+    let pick = spots.find(([l, t]) => fits(l, t));
+    if (!pick) {
+      // Slide outward from the planet centre so the card clears the globe where it can.
+      const right = pin.x >= pin.cx;
+      pick = [right ? pin.x + gap : pin.x - gap - cw, pin.y + gap * 0.7];
+    }
+    const left = Math.max(m, Math.min(W - m - cw, pick[0])), t0 = Math.max(top, Math.min(bottom - ch, pick[1]));
+    card.style.transform = `translate(${Math.round(left)}px, ${Math.round(t0)}px)`;
+    // Leader: pin dot to the nearest corner of the card, with a short elbow.
+    const ax = left + cw / 2 > pin.x ? left : left + cw, ay = t0 + ch / 2 > pin.y ? t0 : t0 + ch;
+    const ex = pin.x + (ax - pin.x) * 0.45, ey = ay;
+    svg.querySelector('polyline')!.setAttribute('points', `${pin.x.toFixed(1)},${pin.y.toFixed(1)} ${ex.toFixed(1)},${ey.toFixed(1)} ${ax.toFixed(1)},${ay.toFixed(1)}`);
+    const dot = svg.querySelector('circle')!;
+    dot.setAttribute('cx', pin.x.toFixed(1)); dot.setAttribute('cy', pin.y.toFixed(1));
+    const vis = Math.max(0, Math.min(1, (pin.facing - 0.08) / 0.14));
+    layer.style.opacity = vis.toFixed(3);
+    layer.classList.toggle('off', vis < 0.05);
+  }
+  get choosingPlanet() { return this.screen.includes('planet-screen') && !this.galaxy ? this.pick.planet : null; }
+  /** Planet select is showing, either the close-up or the zoomed-out system view. */
+  get onPlanetSelect() { return this.screen.includes('planet-screen'); }
+  galaxy = false;
+  get selectedPlanet() { return this.pick.planet; }
+  setGalaxy(on: boolean) {
+    if (!this.onPlanetSelect || on === this.galaxy) return;
+    this.galaxy = on;
+    this.act.galaxy(on);
+    const scr = document.querySelector<HTMLElement>('#screen')!;
+    scr.classList.toggle('galaxy-view', on);
+    const layer = scr.querySelector<HTMLElement>('.fg-pinlayer');
+    if (layer && on) { layer.style.opacity = '0'; layer.classList.add('off'); }
+    const btn = scr.querySelector<HTMLElement>('.fg-system');
+    if (btn) { btn.setAttribute('aria-pressed', String(on)); btn.querySelector('span')!.textContent = on ? 'PLANET' : 'SYSTEM'; }
+  }
+  /** Galaxy view: park each planet's label just under it, nudging overlaps apart. */
+  placeGalaxyLabels(labels: { id: string; x: number; y: number; r: number }[]) {
+    const box = document.querySelector<HTMLElement>('.fg-galaxy');
+    if (!box || !this.galaxy) return;
+    const placed: { l: number; t: number; r: number; b: number }[] = [];
+    const W = innerWidth, H = innerHeight;
+    for (const g of labels) {
+      const el = box.querySelector<HTMLElement>('[data-v="' + g.id + '"]');
+      if (!el) continue;
+      const w = el.offsetWidth, h = el.offsetHeight;
+      let l = Math.max(6, Math.min(W - w - 6, g.x - w / 2)), t = g.y + Math.max(g.r, 6) + 8;
+      for (let k = 0; k < 8; k++) {
+        const hit = placed.find((q) => l < q.r + 4 && l + w > q.l - 4 && t < q.b + 3 && t + h > q.t - 3);
+        if (!hit) break;
+        t = hit.b + 4;
+      }
+      if (t + h > H - 70) t = g.y - Math.max(g.r, 6) - 8 - h;
+      placed.push({ l, t, r: l + w, b: t + h });
+      el.style.transform = 'translate(' + Math.round(l) + 'px,' + Math.round(t) + 'px)';
+    }
+  }
   /** A planet clicked in the 3D view. */
   pickPlanet(id: string) { if (id !== this.pick.planet) { this.act.sound(); this.planets(id); } }
   clear() { this.show('', ''); }
@@ -248,58 +342,70 @@ export class UI {
       <aside class="fg-coords mono" aria-hidden="true"><span>FG-SYS / ${p.name.toUpperCase()}</span><span>${gravity(p.gravity).toUpperCase()} · ${p.density}× AIR · ${dist(p.driverCarry).toUpperCase()} CARRY</span><span>BUILD ${VERSION}</span></aside>`, 'title-screen daily-screen orbit-screen');
   }
 
-  /** Lights a course pin on the globe and the matching row and chip. */
+  /** The pin wheel's items: the planet's courses, then its boss once that boss is open. */
+  private pinItems(planetId: string) {
+    const items = COURSES.filter((c) => c.planet === planetId).map((c) => ({ id: c.id, course: c.id }));
+    const b = bossFor(planetId);
+    if (b && save.boss[planetId]?.open) items.push({ id: 'boss:' + planetId, course: save.boss[planetId]?.via ?? items[0].course });
+    return items;
+  }
+
+  /** Lights a pin on the globe and its pill, and shows that pin's single card. */
   private selectPin(id: string) {
     this.pinCourse = id;
-    this.act.coursePin(id);
+    const item = this.pinItems(this.pick.planet).find((k) => k.id === id);
+    if (item) this.act.coursePin(item.course);
     document.querySelectorAll<HTMLElement>('.fg-pins [data-do=pin]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === id)));
-    document.querySelectorAll<HTMLElement>('.fg-courses li').forEach((li) => li.classList.toggle('sel', li.querySelector<HTMLElement>('[data-do=course]')?.dataset.v === id));
+    const card = document.querySelector<HTMLElement>('.fg-pincard');
+    if (card) card.innerHTML = this.pinCard(id);
+    const strip = document.querySelector<HTMLElement>('.fg-pins'), pill = strip?.querySelector<HTMLElement>('[aria-pressed=true]');
+    if (strip && pill) {
+      const er = strip.getBoundingClientRect(), pr = pill.getBoundingClientRect();
+      if (pr.left < er.left || pr.right > er.right) strip.scrollTo({ left: strip.scrollLeft + pr.left - er.left - (strip.clientWidth - pr.width) / 2, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    }
+  }
+
+  /** One card for the selected pin: a course, or the boss. Tapping it goes to character select. */
+  private pinCard(id: string) {
+    const lock = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9v7h-9z"/></svg>';
+    if (id.startsWith('boss:')) {
+      const pid = id.slice(5), b = bossFor(pid)!, s = save.boss[pid];
+      return `<button class="fg-card boss" data-do="boss-pick" data-v="${pid}"><span class="idx mono">B</span>
+        <span class="nm"><strong>${b.name}</strong><em>Boss battle</em></span><span class="cta mono">${ownsPlanet(pid) ? 'FACE' + ARROW : lock + 'LOCKED'}</span>
+        <span class="stats mono">1 HOLE · PAR ${b.hole.par} · BEST ${s?.score ?? '—'}</span><span class="detail">${b.title}. Break three ${b.core[1]} to unseal the green.</span></button>`;
+    }
+    const c = COURSES.find((q) => q.id === id)!;
+    const i = COURSES.filter((q) => q.planet === c.planet).findIndex((q) => q.id === id);
+    const b = save.best[c.id], locked = !canPlayCourse(c.id);
+    return `<button class="fg-card${locked ? ' locked' : ''}" data-do="course" data-v="${c.id}">
+      <span class="idx mono">${String(i + 1).padStart(2, '0')}</span>
+      <span class="nm"><strong>${c.name}</strong><em>${c.twist}</em></span>
+      <span class="cta mono">${locked ? lock + 'LOCKED' : 'PLAY' + ARROW}</span>
+      <span class="stats mono">${c.holes.length} HOLES · PAR ${coursePar(c)} · ${c.host.name.toUpperCase()} ${hostScore(c)} · BEST ${b ? b.score : '—'}</span>
+      <span class="detail">${c.twistDetail}</span>
+    </button>`;
   }
 
   /** Orbital chart: the planet framed in the live starmap, telemetry and courses beside it, a rail to switch bodies. */
   planets(id: string) {
+    if (this.galaxy) { this.galaxy = false; this.act.galaxy(false); }
     this.pick.planet = id;
     this.act.planet(id);
     const p = planet(id), ix = PLANETS.findIndex((q) => q.id === id), owned = ownsPlanet(id);
-    const quirks = p.quirk.split('·').map((q) => q.trim()).filter(Boolean);
-    const courses = COURSES.filter((c) => c.planet === id);
-    const row = (c: CourseDef, i: number) => {
-      const b = save.best[c.id], locked = !canPlayCourse(c.id);
-      return `<li class="${locked ? 'locked' : ''}"><button data-do="course" data-v="${c.id}">
-        <span class="idx mono">${String(i + 1).padStart(2, '0')}</span>
-        <span class="nm"><strong>${c.name}</strong><em>${c.twist}</em></span>
-        <span class="cta mono">${locked ? '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9v7h-9z"/></svg>LOCKED' : 'PLAY' + ARROW}</span>
-        <span class="stats mono">${c.holes.length} HOLES · PAR ${coursePar(c)} · ${c.host.name.toUpperCase()} ${hostScore(c)} · BEST ${b ? b.score : '—'}</span>
-        <span class="detail">${c.twistDetail}</span>
-      </button></li>`;
-    };
-    const boss = save.boss[id]?.open && bossFor(id) ? (() => {
-      const b = bossFor(id)!, s = save.boss[id];
-      return `<li class="boss"><button data-do="boss-pick" data-v="${id}"><span class="idx mono">B</span>
-        <span class="nm"><strong>${b.name}</strong><em>Boss battle</em></span><span class="cta mono">FACE${ARROW}</span>
-        <span class="stats mono">1 HOLE · PAR ${b.hole.par} · BEST ${s.score ?? '—'}</span><span class="detail">${b.title}. Break three ${b.core[1]} to unseal the green.</span></button></li>`;
-    })() : '';
+        const courses = COURSES.filter((c) => c.planet === id);
     this.show(`
       ${topBar('', `<button class="fg-back mono" data-do="title"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>DAILY</button>`)}
-      <nav class="fg-rail" aria-label="Planets">${PLANETS.map((q, i) => `<button data-do="planets" data-v="${q.id}" aria-pressed="${q.id === id}"><i></i><span class="mono">${String(i + 1).padStart(2, '0')}</span><strong>${q.name}</strong><span class="g mono">${gravity(q.gravity).replace(' ', '').toUpperCase()}</span>${ownsPlanet(q.id) ? '' : '<svg class="lk" viewBox="0 0 16 16" aria-label="Locked"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9v7h-9z"/></svg>'}</button>`).join('')}</nav>
-      <section class="fg-chart" aria-label="${p.name}">
-        <p class="tele mono"><span class="hot">BODY ${String(ix + 1).padStart(2, '0')} / ${String(PLANETS.length).padStart(2, '0')}</span><span class="pill ${owned ? 'own' : 'lock'}">${owned ? (ownsFullPass() ? 'FULL PASS' : 'UNLOCKED') : 'LOCKED'}</span></p>
-        <h1 class="fg-name">${p.name}</h1>
-        <p class="fg-lead">${p.tagline}.</p>
-        <dl class="fg-tele mono">
-          <div><dt>GRAVITY</dt><dd>${gravity(p.gravity)}</dd></div>
-          <div><dt>AIR</dt><dd>${p.density}×</dd></div>
-          <div><dt>DRIVER</dt><dd>${dist(p.driverCarry)}</dd></div>
-          <div><dt>LIQUID</dt><dd>${p.liquidName}</dd></div>
-        </dl>
-        <ul class="fg-quirks mono">${quirks.map((q) => `<li>${q.toUpperCase()}</li>`).join('')}</ul>
-        <p class="fg-blurb">${p.blurb}</p>
-        <h2 class="sec mono"><span>COURSES</span><span>${String(courses.length).padStart(2, '0')}</span></h2>
-        <div class="fg-pins mono" role="group" aria-label="Course pins"><button class="step" data-do="pin-step" data-v="-1" aria-label="Previous course">‹</button>${courses.map((c, i) => `<button data-do="pin" data-v="${c.id}" aria-pressed="false"><i></i>PIN ${String(i + 1).padStart(2, '0')} · ${c.pin.lat >= 0 ? 'N' : 'S'}${Math.abs(c.pin.lat)} ${c.pin.lon >= 0 ? 'E' : 'W'}${Math.abs(c.pin.lon)}</button>`).join('')}<button class="step" data-do="pin-step" data-v="1" aria-label="Next course">›</button></div>
-        <ol class="fg-courses">${courses.map(row).join('')}${boss}</ol>
+      <button class="fg-system mono" data-do="galaxy" aria-pressed="false" aria-label="Toggle system view"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="1.6"/><ellipse cx="8" cy="8" rx="6.6" ry="2.6" transform="rotate(-20 8 8)"/><circle cx="13.6" cy="5.6" r="1"/></svg><span>SYSTEM</span></button>
+            <div class="fg-galaxy" aria-label="System map">${PLANETS.map((q, i) => '<button class="fg-glabel mono' + (q.id === id ? ' cur' : '') + '" data-do="galaxy-pick" data-v="' + q.id + '"><span>' + String(i + 1).padStart(2, '0') + '</span>' + q.name.toUpperCase() + (ownsPlanet(q.id) ? '' : '<svg viewBox="0 0 16 16" aria-label="Locked"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9v7h-9z"/></svg>') + '</button>').join('')}<p class="fg-ghint mono">PICK A PLANET · ZOOM IN TO RETURN</p></div>
+      <div class="fg-railbar"><button class="fg-rail-step mono" data-do="planet-step" data-v="-1" aria-label="Previous planet">‹</button><nav class="fg-rail" aria-label="Planets">${PLANETS.map((q, i) => `<button data-do="planets" data-v="${q.id}" aria-pressed="${q.id === id}"><i></i><span class="mono">${String(i + 1).padStart(2, '0')}</span><strong>${q.name}</strong><span class="g mono">${gravity(q.gravity).replace(' ', '').toUpperCase()}</span>${ownsPlanet(q.id) ? '' : '<svg class="lk" viewBox="0 0 16 16" aria-label="Locked"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9v7h-9z"/></svg>'}</button>`).join('')}</nav><button class="fg-rail-step mono" data-do="planet-step" data-v="1" aria-label="Next planet">›</button></div>
+      <p class="fg-bodytag mono" aria-label="${p.name}"><span class="hot">BODY ${String(ix + 1).padStart(2, '0')} / ${String(PLANETS.length).padStart(2, '0')}</span><strong>${p.name}</strong><span>${gravity(p.gravity).replace(' ', '').toUpperCase()} · ${p.density}× AIR · ${dist(p.driverCarry).toUpperCase()}</span><span class="pill ${owned ? 'own' : 'lock'}">${owned ? (ownsFullPass() ? 'FULL PASS' : 'UNLOCKED') : 'LOCKED'}</span></p>
+      <div class="fg-pinlayer" aria-live="polite"><svg class="fg-leader" aria-hidden="true"><polyline points=""/><circle r="3.5"/></svg><div class="fg-pincard"></div></div>
+      <div class="fg-pindock">
+        <div class="fg-pinwheel"><button class="fg-rail-step mono" data-do="pin-step" data-v="-1" aria-label="Previous course">‹</button><div class="fg-pins mono" role="group" aria-label="Course pins">${courses.map((c, i) => `<button data-do="pin" data-v="${c.id}" aria-pressed="false"><i></i>PIN ${String(i + 1).padStart(2, '0')} · ${c.pin.lat >= 0 ? 'N' : 'S'}${Math.abs(c.pin.lat)} ${c.pin.lon >= 0 ? 'E' : 'W'}${Math.abs(c.pin.lon)}</button>`).join('')}${bossFor(id) && save.boss[id]?.open ? `<button class="boss" data-do="pin" data-v="boss:${id}" aria-pressed="false"><i></i>BOSS · ${bossFor(id)!.name.toUpperCase()}</button>` : ''}</div><button class="fg-rail-step mono" data-do="pin-step" data-v="1" aria-label="Next course">›</button></div>
         ${owned ? '' : `<div class="fg-unlock"><div><span class="mono">TODAY’S HOLE IS FREE</span><strong>Unlock all of ${p.name}</strong><em>Every course and the boss. Any device, progress saved.</em></div><button class="go" data-do="offer" data-v="${id}">${PRICES.planet}</button></div>`}
-      </section>`, 'planet-screen orbit-screen');
-    this.selectPin(courses.some((c) => c.id === this.pick.course) ? this.pick.course : courses[0].id);
+      </div>`, 'planet-screen orbit-screen');
+    const items = this.pinItems(id);
+    this.selectPin(items.some((k) => k.id === this.pick.course) ? this.pick.course : this.pick.boss && items.some((k) => k.id === 'boss:' + id) ? 'boss:' + id : courses[0].id);
   }
 
   golfers() {

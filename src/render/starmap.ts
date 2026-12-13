@@ -210,7 +210,7 @@ const GENERIC = 'uniform vec3 uGlowCol;\nvoid main(){\n  vec3 n=normalize(vObj);
 /** Orbit view used by the title, planet, course and golfer screens. */
 export class StarMap {
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(36, 1, 0.1, 3000);
+  readonly camera = new THREE.PerspectiveCamera(36, 1, 0.1, 20000);
   private bodies: Record<string, THREE.Mesh> = {};
   private groups: Record<string, THREE.Group> = {};
   private radius: Record<string, number> = {};
@@ -273,6 +273,7 @@ export class StarMap {
       this.addBody({ id, radius, atmo, atmo2, shell: 1.045, haze: 3.4, surface: GENERIC, bake: genericBake(PALETTES[id]), glowCol: PALETTES[id].c, single: true, clouds }, at);
     }
     for (const c of COURSES) this.addPin(c.planet, c.id, c.pin.lat, c.pin.lon);
+    this.arrangeSystem();
     this.buildReticle();
     this.buildSky();
 
@@ -484,6 +485,64 @@ export class StarMap {
   }
 
   /** A course pin: a thin radial beacon with a ring and a lit cap, parented to the surface so it turns with it. */
+  /** Centre of the orbital system the galaxy view looks down on. */
+  readonly systemCentre = new THREE.Vector3();
+  systemRadius = 1;
+  private orbits = new THREE.Group();
+  private orbitMats: THREE.LineBasicMaterial[] = [];
+  private galaxyK = 0;
+  /** Lays the seven planets out on concentric orbits around a central star, far enough apart for clean close-ups. */
+  private arrangeSystem() {
+    const ids = ['vitrine', 'undertow', 'hearth', 'orchard', 'tether', 'lull', 'aloft'].filter((id) => this.groups[id]);
+    const radii = [120, 160, 200, 240, 280, 320, 360];
+    const start = Math.atan2(this.camDir.x, this.camDir.z) + Math.PI; // first planet on the far side of the star from the close-up camera
+    ids.forEach((id, i) => {
+      const a = start + i * 2.399963, R = radii[i];
+      this.groups[id].position.set(this.systemCentre.x + Math.cos(a) * R, this.systemCentre.y + ((i % 3) - 1) * 5, this.systemCentre.z + Math.sin(a) * R);
+    });
+    this.systemRadius = radii[ids.length - 1] + 30;
+    const line = (pts: THREE.Vector3[], opacity: number, color: string) => {
+      const m = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, fog: false, blending: THREE.AdditiveBlending });
+      m.userData.base = opacity;
+      this.orbitMats.push(m);
+      return new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), m);
+    };
+    const circle = (R: number, n = 192) => Array.from({ length: n }, (_, k) => new THREE.Vector3(Math.cos(k / n * Math.PI * 2) * R, 0, Math.sin(k / n * Math.PI * 2) * R));
+    ids.forEach((_, i) => this.orbits.add(line(circle(radii[i]), 0.22, i % 2 ? '#7fd6ff' : '#6bf0a8')));
+    // Radial spokes and a tick ring give it the feel of a chart without clutter.
+    for (let k = 0; k < 12; k++) {
+      const a = k / 12 * Math.PI * 2;
+      const m = new THREE.LineBasicMaterial({ color: '#9fc6d8', transparent: true, opacity: 0, depthWrite: false, fog: false });
+      m.userData.base = 0.07; this.orbitMats.push(m);
+      this.orbits.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(Math.cos(a) * 40, 0, Math.sin(a) * 40), new THREE.Vector3(Math.cos(a) * (this.systemRadius - 10), 0, Math.sin(a) * (this.systemRadius - 10))]), m));
+    }
+    // Central star: a small bright core with a soft halo.
+    const core = new THREE.Mesh(new THREE.SphereGeometry(5, 32, 24), new THREE.MeshBasicMaterial({ color: '#fff4dc', fog: false }));
+    const haloC = document.createElement('canvas'); haloC.width = haloC.height = 128;
+    const ctx = haloC.getContext('2d')!; const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    g.addColorStop(0, 'rgba(255,240,210,0.9)'); g.addColorStop(0.25, 'rgba(255,210,150,0.28)'); g.addColorStop(1, 'rgba(255,200,140,0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 128);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(haloC), transparent: true, opacity: 0, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
+    halo.scale.setScalar(120); halo.material.userData.base = 0.9;
+    this.orbitMats.push(halo.material as unknown as THREE.LineBasicMaterial);
+    this.orbits.add(core, halo, line(circle(26, 64), 0.5, '#ffe2b0'));
+    this.orbits.position.copy(this.systemCentre);
+    this.orbits.visible = false;
+    this.scene.add(this.orbits);
+  }
+
+  /** Screen positions (CSS px) and apparent radii of every planet, for the galaxy labels. */
+  galaxyLabels(): { id: string; x: number; y: number; r: number }[] {
+    this.camera.updateMatrixWorld();
+    const W = innerWidth, H = innerHeight, right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    return ['vitrine', 'undertow', 'hearth', 'orchard', 'tether', 'lull', 'aloft'].filter((id) => this.groups[id]).map((id) => {
+      const c = this.groups[id].getWorldPosition(new THREE.Vector3());
+      const v = c.clone().project(this.camera), e = c.clone().addScaledVector(right, this.radius[id]).project(this.camera);
+      return { id, x: (v.x * 0.5 + 0.5) * W, y: (-v.y * 0.5 + 0.5) * H, r: Math.abs(e.x - v.x) * 0.5 * W * this.groups[id].scale.x };
+    });
+  }
+  get galaxyAmount() { return this.galaxyK; }
+
   private addPin(planetId: string, courseId: string, lat: number, lon: number) {
     const body = this.bodies[planetId];
     if (!body) return;
@@ -536,6 +595,23 @@ export class StarMap {
     return THREE.MathUtils.radToDeg(w.angleTo(this.camera.position.clone().sub(this.groups[planetId].position).normalize()));
   }
 
+  /** Screen position (CSS px) of a course pin's lit cap, and how squarely it faces the camera (1 = dead centre, < 0 = far side). */
+  pinScreen(planetId: string, courseId: string): { x: number; y: number; facing: number; cx: number; cy: number; r: number } | null {
+    const pin = this.pins.get(planetId)?.find((q) => q.course === courseId), g = this.groups[planetId];
+    if (!pin || !g) return null;
+    this.camera.updateMatrixWorld();
+    const pos = pin.core.getWorldPosition(new THREE.Vector3());
+    const centre = g.getWorldPosition(new THREE.Vector3());
+    const n = pos.clone().sub(centre).normalize();
+    const facing = n.dot(this.camera.position.clone().sub(pos).normalize());
+    const v = pos.clone().project(this.camera), c = centre.clone().project(this.camera);
+    const W = innerWidth, H = innerHeight;
+    // Apparent radius in px from a point on the limb towards the camera's right.
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    const edge = centre.clone().addScaledVector(right, this.radius[planetId]).project(this.camera);
+    return { x: (v.x * 0.5 + 0.5) * W, y: (-v.y * 0.5 + 0.5) * H, facing, cx: (c.x * 0.5 + 0.5) * W, cy: (-c.y * 0.5 + 0.5) * H, r: Math.abs(edge.x - c.x) * 0.5 * W };
+  }
+
   show(view: string) { if (view !== this.view) this.pinTarget.clear(); if (this.view === 'golfer' && view !== 'golfer') this.snap = true; this.view = view; }
   private ray = new THREE.Raycaster();
   /** The planet under a point in normalised device coordinates, if any. */
@@ -558,11 +634,12 @@ export class StarMap {
     if (a < 0.9) {
       // Phones and narrow windows, portrait: planet up top, panels below.
       const pw = Math.min(1, a / 0.62);
-      return chart ? { x: 0, y: 0.5, r: 0.27 * pw } : { x: 0, y: 0.28, r: 0.4 * pw };
+      // Planet select now floats its controls over the starfield, so the globe sits centred and a little larger.
+      return chart ? { x: 0, y: 0.12, r: 0.34 * pw } : { x: 0, y: 0.28, r: 0.4 * pw };
     }
     if (h <= 500) return chart ? { x: 0.42, y: 0.02, r: 0.56 } : { x: 0.4, y: 0.02, r: 0.6 };
     const wide = Math.min(1, (a - 0.9) / 0.7);
-    return chart ? { x: 0.3 * wide, y: 0.02, r: 0.6 } : { x: 0.24 * wide, y: 0.06, r: 0.64 };
+    return chart ? { x: 0.02 * wide, y: 0.03, r: 0.58 } : { x: 0.24 * wide, y: 0.06, r: 0.64 };
   }
 
   update(dt: number, time: number) {
@@ -586,11 +663,41 @@ export class StarMap {
         (p.ring.material as THREE.MeshBasicMaterial).color.set(on ? '#6bf0a8' : '#9fb4c2');
       }
     }
+    // In the galaxy view the planets are drawn a few times larger than life so each reads as a small globe.
+    for (const [id, g] of Object.entries(this.groups)) g.scale.setScalar(1 + 2.4 * this.galaxyK * (id ? 1 : 1));
     for (const g of Object.values(this.groups)) g.updateMatrixWorld();
     for (const r of this.rots) r.u.value.setFromMatrix4(r.mesh.matrixWorld);
     if (this.moon) { const a = this.moonA - time * 0.01, R = this.radius.undertow * 1.9; this.moon.position.set(Math.cos(a) * R, Math.sin(a) * R * 0.22, Math.sin(a) * R); }
     if (this.sat && this.survey) { const a = -0.4 + ((time * 0.02) % 1) * Math.PI * 1.55, R = this.radius.vitrine * 2.45; this.sat.position.set(Math.cos(a) * R, 0, Math.sin(a) * R); }
     const cam = this.camera;
+    const wantGalaxy = this.view === 'galaxy' ? 1 : 0;
+    this.galaxyK += (wantGalaxy - this.galaxyK) * (1 - Math.exp(-dt * 3));
+    if (Math.abs(wantGalaxy - this.galaxyK) < 0.003) this.galaxyK = wantGalaxy;
+    this.orbits.visible = this.galaxyK > 0.01;
+    for (const m of this.orbitMats) m.opacity = (m.userData.base as number) * this.galaxyK;
+    if (this.view === 'galaxy') {
+      cam.clearViewOffset();
+      this.reticle.visible = false;
+      const a = cam.aspect, tanV = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2));
+      // Fit the whole system: limited by whichever screen axis is narrower, with room for labels.
+      const fit = Math.min(tanV, tanV * a) * 0.78;
+      const dist = this.systemRadius / fit;
+      const elev = THREE.MathUtils.degToRad(74);
+      const az = new THREE.Vector3(this.camDir.x, 0, this.camDir.z).normalize();
+      const dir = new THREE.Vector3(az.x * Math.cos(elev), Math.sin(elev), az.z * Math.cos(elev));
+      const k = this.snap ? 1 : 1 - Math.exp(-dt * 2.1);
+      this.snap = false;
+      const c = this.cur;
+      c.c.lerp(this.systemCentre, k); c.d += (dist - c.d) * k;
+      cam.position.copy(c.c).addScaledVector(dir, c.d);
+      cam.up.set(0, 1, 0);
+      cam.lookAt(c.c);
+      // Portrait: nudge the system down a touch so the top chrome and hint don't crowd it.
+      if (a < 0.9) { const W = 1000 * a; cam.setViewOffset(W, 1000, 0, 0.03 * 1000, W, 1000); }
+      cam.updateMatrixWorld();
+      this.skyRoot.position.copy(cam.position);
+      return;
+    }
     if (this.view === 'golfer') {
       cam.clearViewOffset();
       this.reticle.visible = false;
@@ -615,7 +722,7 @@ export class StarMap {
     const L = this.layout(), R = this.radius[id];
     const tanH = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2));
     const dist = R / Math.sin(Math.atan(L.r * tanH));
-    const k = this.snap ? 1 : 1 - Math.exp(-dt * 2.1);
+    const k = this.snap ? 1 : 1 - Math.exp(-dt * 3.6);
     this.snap = false;
     const c = this.cur;
     c.c.lerp(this.groups[id].position, k); c.d += (dist - c.d) * k; c.x += (L.x - c.x) * k; c.y += (L.y - c.y) * k;

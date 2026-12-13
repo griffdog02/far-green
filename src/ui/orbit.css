@@ -221,3 +221,113 @@
 }
 .scorecard .crust { fill: rgba(255, 138, 60, .18); stroke: #ff8a3c; stroke-width: 1.2; }
 .scorecard .flux { stroke: rgba(95, 230, 255, .35); fill: none; stroke-linecap: round; }
+
+/* Mobile planet picking: keep sideways strips scrollable by touch, keep scroll position, one-thumb prev/next. */
+/* style.css sets touch-action: none on every button and pan-y on the chart, which swallowed horizontal swipes. */
+.fg-rail, .fg-roster, .fg-pins { touch-action: pan-x pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; scroll-padding-inline: 24px; }
+.fg-rail button, .fg-roster button, .fg-pins button, .fg-pins .step { touch-action: pan-x pan-y; }
+.fg-chart .fg-pins, .fg-chart .fg-pins * { touch-action: pan-x pan-y; }
+.fg-pins { scroll-snap-type: x proximity; }
+.fg-pins button { scroll-snap-align: start; }
+.fg-railbar { position: absolute; right: var(--pad); bottom: var(--pad); display: flex; align-items: stretch; gap: 6px; max-width: min(calc(100vw - 470px), 1240px); pointer-events: auto; }
+.fg-railbar .fg-rail { position: static; right: auto; bottom: auto; max-width: none; min-width: 0; flex: 1 1 auto; }
+.fg-rail-step { flex: none; width: 34px; border: 1px solid var(--hair); border-radius: 2px; background: rgba(4, 6, 9, .5); color: var(--dim); font-size: 20px; line-height: 1; display: grid; place-items: center; padding: 0 0 2px; touch-action: manipulation; }
+.fg-rail-step:hover { color: var(--ink); border-color: var(--green); }
+.fg-rail { mask-image: linear-gradient(90deg, transparent 0, #000 22px, #000 calc(100% - 22px), transparent); -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 22px, #000 calc(100% - 22px), transparent); }
+.fg-roster, .fg-pins { mask-image: linear-gradient(90deg, #000 calc(100% - 26px), transparent); -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 26px), transparent); }
+@media (max-aspect-ratio: 9/10) {
+  .fg-railbar { top: 62px; bottom: auto; left: var(--pad); right: var(--pad); max-width: none; align-items: center; }
+  .fg-railbar .fg-rail { top: auto; left: auto; right: auto; }
+  .fg-rail-step { width: 40px; height: 44px; font-size: 24px; }
+  .fg-rail button { min-height: 44px; padding: 9px 14px; }
+  .fg-roster button { min-height: 44px; padding: 10px 10px; }
+  .fg-pins button { min-height: 40px; padding: 8px 12px; }
+  .fg-pins .step { min-width: 40px; justify-content: center; font-size: 18px; }
+}
+
+/* Planet select: a pin wheel with fixed arrows and one card for the selected pin. */
+.fg-pinwheel { display: flex; align-items: stretch; gap: 6px; margin: 10px 0 10px; }
+.fg-pinwheel .fg-pins { flex: 1 1 auto; min-width: 0; margin: 0; }
+.fg-pinwheel .fg-rail-step { width: 38px; }
+.fg-pins .boss[aria-pressed=true] { border-color: var(--warn, #ffb45c); }
+.fg-pincard { margin-top: 2px; }
+.fg-card { width: 100%; display: grid; align-content: start; line-height: 1.3; grid-template-columns: 34px 1fr auto; gap: 5px 12px; padding: 14px 14px 14px 12px; border: 1px solid var(--hair2); border-left: 2px solid var(--green); border-radius: 2px; background: linear-gradient(90deg, rgba(107, 240, 168, .08), rgba(4, 6, 9, .55)); text-align: left; color: var(--ink); touch-action: manipulation; }
+.fg-card:hover { border-color: var(--green); }
+.fg-card .idx { grid-row: 1 / 4; font-size: 11px; color: var(--dim); padding-top: 5px; }
+.fg-card .nm { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.fg-card strong { font-size: 20px; font-weight: 500; }
+.fg-card em { font-style: normal; font-size: 13px; color: var(--ice); }
+.fg-card .cta { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--green); align-self: center; }
+.fg-card.locked .cta { color: var(--violet); }
+.fg-card.boss { border-left-color: var(--warn, #ffb45c); background: linear-gradient(90deg, rgba(255, 180, 92, .08), rgba(4, 6, 9, .55)); }
+.fg-card.boss .idx { color: var(--warn, #ffb45c); }
+.fg-card .stats { grid-column: 2 / 4; font-size: 10.5px; color: var(--dim); }
+.fg-card .detail { grid-column: 2 / 4; font-size: 13px; color: var(--dim); opacity: .85; }
+@media (max-aspect-ratio: 9/10) {
+  .fg-chart { padding-top: 12px; }
+  .fg-name { font-size: 40px; margin-top: 6px; }
+  .fg-lead { margin-top: 6px; }
+  .fg-tele { margin-top: 10px; }
+  .fg-blurb { display: none; }
+  .fg-pinwheel { margin: 8px 0; }
+  .fg-pinwheel .fg-rail-step { height: 40px; }
+  .fg-card { padding: 12px 12px 12px 10px; }
+  .fg-card strong { font-size: 18px; }
+  .fg-card .detail { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12.5px; }
+  .fg-unlock { margin-top: 10px; }
+}
+@media (max-aspect-ratio: 9/10) {
+  .planet-screen .fg-chart { top: 50%; padding-bottom: 10px; }
+  .planet-screen .fg-chart .sec { display: none; }
+  .planet-screen .fg-name { font-size: 36px; }
+  .planet-screen .fg-tele { margin-top: 8px; }
+  .planet-screen .fg-pinwheel { margin: 10px 0 8px; }
+  .fg-card { gap: 3px 12px; padding: 10px 12px 10px 10px; }
+}
+
+/* Planet select, globe-first: no side/bottom drawer. Controls float over the starfield and the active pin carries its card. */
+.planet-screen .fg-railbar { top: 72px; bottom: auto; left: 50%; right: auto; transform: translateX(-50%); width: min(760px, calc(100vw - 2 * var(--pad))); max-width: none; z-index: 4; }
+.fg-bodytag { position: absolute; top: 124px; left: 0; right: 0; margin: 0; display: flex; justify-content: center; align-items: center; gap: 10px; font-size: 10.5px; letter-spacing: .14em; color: var(--dim); pointer-events: none; text-shadow: 0 1px 6px #000; }
+.fg-bodytag strong { font-size: 13px; font-weight: 500; letter-spacing: .3em; color: var(--ink); text-transform: uppercase; }
+.fg-bodytag .pill { letter-spacing: .1em; }
+.fg-pinlayer { position: absolute; inset: 0; pointer-events: none; transition: opacity .18s linear; z-index: 2; }
+.fg-pinlayer.off { pointer-events: none; }
+.fg-leader { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.fg-leader polyline { fill: none; stroke: rgba(107, 240, 168, .85); stroke-width: 1; }
+.fg-leader circle { fill: none; stroke: #6bf0a8; stroke-width: 1.2; }
+.fg-pinlayer .fg-pincard { position: absolute; left: 0; top: 0; width: min(300px, calc(100vw - 24px)); will-change: transform; }
+.fg-pinlayer .fg-card { pointer-events: auto; background: rgba(6, 10, 15, .82); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid rgba(160, 200, 220, .22); border-left: 2px solid var(--green); box-shadow: 0 10px 30px rgba(0, 0, 0, .45); }
+.fg-pinlayer .fg-card.boss { border-left-color: var(--warn, #ffb45c); background: rgba(12, 9, 6, .84); }
+.fg-pinlayer.off .fg-card { pointer-events: none; }
+.fg-pindock { position: absolute; left: 50%; bottom: var(--pad); transform: translateX(-50%); width: min(620px, calc(100vw - 2 * var(--pad))); display: flex; flex-direction: column; gap: 8px; pointer-events: none; z-index: 3; }
+.fg-pindock .fg-pinwheel { margin: 0; pointer-events: auto; }
+.fg-pindock .fg-pins { justify-content: flex-start; }
+.fg-pindock .fg-unlock { pointer-events: auto; margin: 0; }
+@media (max-aspect-ratio: 9/10) {
+  .planet-screen .fg-railbar { top: 62px; left: var(--pad); right: var(--pad); transform: none; width: auto; z-index: 4; }
+  .fg-bodytag { top: 114px; gap: 8px; font-size: 10px; }
+  .fg-bodytag .pill { display: none; }
+  .fg-pinlayer .fg-pincard { width: min(264px, calc(100vw - 24px)); }
+  .fg-pindock { bottom: 12px; }
+}
+
+/* Galaxy / system view */
+.fg-system { position: absolute; top: 15px; right: calc(var(--pad) + 176px); z-index: 4; pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px; border: 1px solid var(--hair); border-radius: 2px; background: rgba(4, 6, 9, .55); color: var(--dim); font-size: 10.5px; letter-spacing: .18em; }
+.fg-system svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.1; }
+.fg-system svg circle:first-child { fill: currentColor; }
+.fg-system:hover { color: var(--ink); border-color: var(--green); }
+.fg-system[aria-pressed=true] { background: rgba(107, 240, 168, .1); color: var(--ink); border-color: var(--green); }
+.fg-galaxy { position: absolute; inset: 0; pointer-events: none; opacity: 0; visibility: hidden; transition: opacity .5s ease .25s, visibility 0s linear .6s; z-index: 3; }
+.galaxy-view .fg-galaxy { opacity: 1; visibility: visible; }
+.galaxy-view .fg-pinlayer, .galaxy-view .fg-pindock, .galaxy-view .fg-railbar, .galaxy-view .fg-bodytag { opacity: 0 !important; visibility: hidden; pointer-events: none !important; transition: opacity .25s ease, visibility 0s linear .25s; }
+.galaxy-view .fg-pinlayer .fg-card, .galaxy-view .fg-pindock *, .galaxy-view .fg-railbar * { pointer-events: none !important; }
+.fg-glabel { position: absolute; left: 0; top: 0; pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border: 1px solid rgba(160, 200, 220, .25); border-radius: 2px; background: rgba(6, 10, 15, .72); backdrop-filter: blur(6px); color: var(--ink); font-size: 10.5px; letter-spacing: .16em; white-space: nowrap; will-change: transform; }
+.fg-glabel span { color: var(--dim); }
+.fg-glabel.cur { border-color: var(--green); box-shadow: 0 0 12px rgba(107, 240, 168, .25); }
+.fg-glabel.cur span { color: var(--green); }
+.fg-glabel svg { width: 11px; height: 11px; fill: none; stroke: var(--violet); stroke-width: 1.4; }
+.fg-ghint { position: absolute; left: 0; right: 0; bottom: 22px; margin: 0; text-align: center; font-size: 10.5px; letter-spacing: .22em; color: var(--dim); }
+@media (max-aspect-ratio: 9/10) {
+  .fg-system { top: 10px; right: calc(var(--pad) + 140px); height: 34px; }
+  .fg-ghint { bottom: 24px; padding-left: 12px; font-size: 9.5px; }
+}

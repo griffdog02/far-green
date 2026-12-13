@@ -104,6 +104,7 @@ export class Game {
   constructor(canvas: HTMLCanvasElement) {
     this.world = new World(canvas, save.settings.quality);
     this.ui = new UI({
+      galaxy: (on) => { this.world.map.show(on ? 'galaxy' : this.ui.selectedPlanet); },
       planet: (id) => { this.world.map.show(id); this.audio.ambience(LOOKS[COURSES.find((c) => c.planet === id)!.id].tone, planet(id).terrain.kind === 'fen'); },
       coursePin: (id) => { const c = COURSES.find((k) => k.id === id); if (c) this.world.map.focusCourse(c.planet, c.id); },
       golferView: (id, x) => this.world.map.showGolfer(id, x),
@@ -161,6 +162,15 @@ export class Game {
   private pending: { x: number; y: number } | null = null;
   private surveyPlaced = false;
   private mapDrag: { id: number; x: number; y: number; x0: number; y0: number; moved: boolean; t: number } | null = null;
+  /** Fingers on the starmap, for the two-finger pinch that opens and closes the galaxy view. */
+  private mapPts = new Map<number, { x: number; y: number }>();
+  private mapPinch: { d0: number; done: boolean } | null = null;
+  private mapGap() { const [a, b] = [...this.mapPts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); }
+  private galaxyZoom(out: boolean) {
+    if (!this.ui.onPlanetSelect) return;
+    if (out && !this.ui.galaxy) this.ui.setGalaxy(true);
+    else if (!out && this.ui.galaxy) this.ui.setGalaxy(false);
+  }
 
   /** The orbit view is showing its planets: the home screen or the planet chart. Not the golfer select, not menus. */
   private mapSpinAllowed() {
@@ -186,10 +196,27 @@ export class Game {
     });
     document.addEventListener('contextmenu', (e) => { const el = e.target as HTMLElement | null; if (!el?.closest?.('input, textarea, .share pre')) e.preventDefault(); });
     canvas.addEventListener('touchstart', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+    addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch' || !this.world.showMap || !this.ui.onPlanetSelect) return;
+      this.mapPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.mapPts.size === 2) { this.mapDrag = null; this.mapPinch = { d0: Math.max(10, this.mapGap()), done: false }; }
+    }, true);
+    addEventListener('pointermove', (e) => {
+      if (!this.mapPts.has(e.pointerId)) return;
+      this.mapPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (!this.mapPinch || this.mapPts.size < 2) return;
+      const k = this.mapGap() / this.mapPinch.d0;
+      if (!this.mapPinch.done && k < 0.82) { this.mapPinch.done = true; this.galaxyZoom(true); }
+      else if (!this.mapPinch.done && k > 1.18) { this.mapPinch.done = true; this.galaxyZoom(false); }
+    }, true);
+    const mapEnd = (e: PointerEvent) => { this.mapPts.delete(e.pointerId); if (this.mapPts.size < 2) this.mapPinch = this.mapPts.size === 0 ? null : this.mapPinch; if (this.mapPts.size === 0) this.mapPinch = null; };
+    addEventListener('pointerup', mapEnd, true);
+    addEventListener('pointercancel', mapEnd, true);
     canvas.addEventListener('pointerdown', (e) => {
       if (e.cancelable && e.pointerType !== 'touch') e.preventDefault();
       this.audio.unlock();
       if (this.world.showMap && e.button === 0 && this.mapSpinAllowed()) {
+        if (this.mapPinch || this.mapPts.size >= 2) { this.mapDrag = null; return; }
         this.mapDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, moved: false, t: e.timeStamp };
         canvas.setPointerCapture(e.pointerId);
         return;
@@ -230,6 +257,16 @@ export class Game {
       }
     });
     canvas.addEventListener('pointermove', (e) => {
+      if (this.mapPinch && this.mapPts.size >= 2) {
+        const k = this.mapGap() / this.mapPinch.d0;
+        if (!this.mapPinch.done && k < 0.82) { this.mapPinch.done = true; this.galaxyZoom(true); }
+        else if (!this.mapPinch.done && k > 1.18) { this.mapPinch.done = true; this.galaxyZoom(false); }
+        return;
+      }
+      if (this.ui.galaxy && this.mapDrag && e.pointerId === this.mapDrag.id) {
+        if (Math.hypot(e.clientX - this.mapDrag.x0, e.clientY - this.mapDrag.y0) >= 6) this.mapDrag.moved = true;
+        return;
+      }
       if (this.mapDrag && e.pointerId === this.mapDrag.id && this.world.showMap) { this.dragMap(e); return; }
       if (this.ui.choosingPlanet) {
         const id = this.planetAt(canvas, e);
@@ -278,7 +315,7 @@ export class Game {
       if (this.pointers.size === 0) this.ffLook = false;
       if (this.mapDrag && e.pointerId === this.mapDrag.id) {
         const d = this.mapDrag; this.mapDrag = null;
-        if (!d.moved && this.ui.choosingPlanet && e.type === 'pointerup') {
+        if (!d.moved && (this.ui.choosingPlanet || this.ui.galaxy) && e.type === 'pointerup') {
           const id = this.planetAt(canvas, e);
           if (id) this.ui.pickPlanet(id);
         }
@@ -300,8 +337,16 @@ export class Game {
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Wheel over the UI (rails, docks) as well as the canvas: scroll out opens the system view, scroll in returns.
+    addEventListener('wheel', (e) => {
+      if (!this.world.showMap || !this.ui.onPlanetSelect) return;
+      e.preventDefault();
+      if (e.deltaY > 4) this.galaxyZoom(true);
+      else if (e.deltaY < -4) this.galaxyZoom(false);
+    }, { passive: false });
     canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
+      if (this.ui.onPlanetSelect) return;
       if (this.paused) return;
       const z = Math.exp(clamp(e.deltaY, -120, 120) * 0.0015);
       if (this.state === 'aim' && (e.ctrlKey || this.survey)) this.zoom = clamp(this.zoom * z, 0.3, 3);
@@ -1237,6 +1282,8 @@ export class Game {
     this.lastCam.copy(w.camera.position);
     this.audio.update(r && !w.showMap ? r.field.wind.speed : 0, w.showMap ? 0 : sp);
     w.render(dt, this.clock);
+    if (w.showMap && this.ui.galaxy) this.ui.placeGalaxyLabels(w.map.galaxyLabels());
+    if (w.showMap && this.ui.choosingPlanet) this.ui.placePinCard((pid, cid) => w.map.pinScreen(pid, cid));
     this.watchSpeed(dt);
   }
 

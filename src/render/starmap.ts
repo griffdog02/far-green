@@ -351,12 +351,19 @@ export class StarMap {
     if (this.view === 'golfer') {
       cam.clearViewOffset();
       this.reticle.visible = false;
-      const st = this.stage.position;
-      this.golferPos.set(st.x + 3.9, 1.25, st.z + 1.4);
-      cam.position.copy(this.golferPos); cam.lookAt(st.x, 0.98, st.z);
-      cam.rotateY(Math.atan(this.golferX * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * cam.aspect));
-      this.golferAim.copy(this.golferPos).add(cam.getWorldDirection(new THREE.Vector3()).multiplyScalar(4));
-      cam.lookAt(this.golferAim);
+      const st = this.stage.position, tall = cam.aspect < 0.9;
+      // Portrait phones: step back so the whole figure fits, and lift it into the open upper half above the dock.
+      const back = tall ? 1.75 : 1;
+      this.golferPos.set(st.x + 3.9 * back, tall ? 1.15 : 1.25, st.z + 1.4 * back);
+      cam.position.copy(this.golferPos); cam.lookAt(st.x, tall ? 0.92 : 0.98, st.z);
+      if (!tall) {
+        cam.rotateY(Math.atan(this.golferX * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * cam.aspect));
+        this.golferAim.copy(this.golferPos).add(cam.getWorldDirection(new THREE.Vector3()).multiplyScalar(4));
+        cam.lookAt(this.golferAim);
+      } else {
+        const W = 1000 * cam.aspect, Hh = 1000;
+        cam.setViewOffset(W, Hh, 0, 0.46 * Hh / 2, W, Hh);
+      }
       for (const f of this.figures.values()) if (f.root.visible) { f.root.rotation.y = -0.25 + Math.sin(time * 0.3) * 0.35; f.idle(time); }
       return;
     }

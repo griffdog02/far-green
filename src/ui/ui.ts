@@ -258,26 +258,33 @@ export class UI {
 
   golfers() {
     const g = GOLFERS.find((q) => q.id === this.pick.golfer) ?? GOLFERS[0], c = COURSES.find((q) => q.id === this.pick.course)!;
-    const bar = (n: string, v: number) => `<div class="stat"><dt>${n}</dt><dd aria-label="${v} of 10"><i style="width:${v * 10}%"></i></dd></div>`;
+    const p = planet(c.planet), boss = this.pick.boss ? bossFor(c.planet) : null;
+    const bar = (n: string, v: number) => `<div class="stat"><dt>${n}</dt><dd aria-label="${v} of 10"><i style="width:${v * 10}%"></i></dd><b>${String(v).padStart(2, '0')}</b></div>`;
+    const what = boss ? `<span class="hot">BOSS</span><span>${boss.name.toUpperCase()}</span><span>PAR ${boss.hole.par}</span>`
+      : `<span class="hot">${c.name.toUpperCase()}</span><span>${c.holes.length} HOLES</span><span>PAR ${coursePar(c)}</span>`;
     this.show(`
-      <div class="side">
-        <button class="back" data-do="planets">Back</button>
-        <div class="roster" role="group" aria-label="Golfer">${GOLFERS.map((q) => `<button data-do="golfer" data-v="${q.id}" aria-pressed="${q.id === g.id}">${q.name}</button>`).join('')}</div>
-        <h2>${g.name}</h2>
-        <p class="lead">${g.role}</p>
-        <p>${g.bio}</p>
-        <dl class="stats">${bar('Power', g.stats.power)}${bar('Control', g.stats.control)}${bar('Spin', g.stats.spin)}${bar('Touch', g.stats.touch)}</dl>
-        <p class="trait"><strong>${g.trait}</strong> ${g.traitDetail}</p>
-        <button class="main go" data-do="launch">${this.pick.boss ? `Face ${bossFor(c.planet).name}` : `Fly to ${c.name}`}</button>
-        ${this.pick.boss ? bossCard(bossFor(c.planet)) : scorecard(c)}
-      </div>`, 'golfer-screen');
+      ${topBar('', `<button class="fg-back mono" data-do="planets"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>${p.name.toUpperCase()}</button>`)}
+      <section class="fg-dock side" aria-label="Choose a golfer">
+        <div class="fg-dock-scroll">
+          <p class="tele mono">${what}</p>
+          <div class="fg-roster" role="group" aria-label="Golfer">${GOLFERS.map((q, i) => `<button data-do="golfer" data-v="${q.id}" aria-pressed="${q.id === g.id}"><span class="mono">${String(i + 1).padStart(2, '0')}</span>${q.name.split(' ')[0]}</button>`).join('')}</div>
+          <h1 class="fg-gname">${g.name}</h1>
+          <p class="fg-role mono">${g.role.toUpperCase()}</p>
+          <dl class="fg-stats mono">${bar('POWER', g.stats.power)}${bar('CONTROL', g.stats.control)}${bar('SPIN', g.stats.spin)}${bar('TOUCH', g.stats.touch)}</dl>
+          <p class="fg-trait"><strong>${g.trait}</strong> ${g.traitDetail}</p>
+          <p class="fg-bio">${g.bio}</p>
+          ${boss ? bossCard(boss) : scorecard(c)}
+        </div>
+        <div class="fg-launch"><button class="main go fg-play" data-do="launch">${boss ? `Face ${boss.name}` : `Fly to ${c.name}`}${ARROW}</button></div>
+      </section>`, 'golfer-screen orbit-screen');
     this.frameGolfer();
   }
 
-  /** Stands the golfer in the space left between the panel and the scorecard. */
+  /** Stands the golfer in the open space: beside the dock on wide screens, centred above it on portrait phones. */
   private frameGolfer() {
-    const side = $('.side')?.getBoundingClientRect(), card = $('.scorecard');
+    const side = $('.fg-dock')?.getBoundingClientRect(), card = $('.scorecard');
     if (!side) return;
+    if (innerWidth / innerHeight < 0.9) { this.act.golferView(this.pick.golfer, 0); return; }
     const right = card && getComputedStyle(card).position === 'fixed' ? card.getBoundingClientRect().left : innerWidth;
     const x = ((side.right + right) / 2 / innerWidth) * 2 - 1;
     this.act.golferView(this.pick.golfer, Math.max(-0.3, Math.min(0.6, x)));

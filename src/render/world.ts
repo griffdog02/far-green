@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { MAX_TOUCH_DPR, touch } from '../device';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
@@ -144,7 +145,7 @@ export class World {
   }
 
   resize() {
-    const w = innerWidth, h = innerHeight, px = Math.min(devicePixelRatio * (this.q === 'low' ? 0.8 : 1), QUALITY[this.q].px);
+    const w = innerWidth, h = innerHeight, px = Math.min(devicePixelRatio * (this.q === 'low' ? 0.8 : 1), QUALITY[this.q].px, touch ? MAX_TOUCH_DPR : Infinity);
     this.renderer.setPixelRatio(px);
     this.renderer.setSize(w, h, false);
     this.composer.setPixelRatio(px);

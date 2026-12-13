@@ -24,6 +24,8 @@ export interface PlanetDef {
   name: string;
   tagline: string;
   blurb: string;
+  /** A short line of what makes the planet play differently, shown as a badge. */
+  quirk: string;
   gravity: number;
   /** Air density relative to Earth. */
   density: number;
